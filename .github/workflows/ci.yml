@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux build and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (warnings only)
+        run: cargo clippy --workspace --all-targets
+      - name: Build
+        run: cargo build --workspace
+      - name: Tests (unit + loopback integration; synthetic backend, no display)
+        run: cargo test --workspace
+      - name: Release build
+        run: cargo build --release --workspace
+      - name: Upload Linux binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: lrd-linux-x64
+          path: |
+            target/release/lrd
+            target/release/lrdd
+
+  windows:
+    name: Windows build (GDI backend type check + build)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --workspace
+      - name: Unit tests (no real Windows desktop capture is exercised here)
+        run: cargo test --workspace --lib
+      - name: Package portable zip
+        shell: pwsh
+        run: ./packaging/windows/build-portable.ps1
+      - name: Upload Windows binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: lrd-windows-x64
+          path: |
+            target/release/lrd.exe
+            target/release/lrdd.exe
+
+# Notes:
+# - github windows-latest is a server runner; it does NOT validate real
+#   desktop capture, input injection or the cross-OS LAN matrix.
+# - Linux runners have no X11/Wayland desktop; capture/input backends are
+#   compiled but only the synthetic backend is exercised by tests.
+# - Installer (.exe/.deb/.rpm/AppImage) build and install tests must run on
+#   real machines; see packaging/README.md.

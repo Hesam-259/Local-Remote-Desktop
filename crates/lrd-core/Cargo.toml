@@ -1,0 +1,20 @@
+[package]
+name = "lrd-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lrd-proto = { path = "../lrd-proto" }
+lrd-crypto = { path = "../lrd-crypto" }
+lrd-codec = { path = "../lrd-codec" }
+lrd-net = { path = "../lrd-net" }
+lrd-platform = { path = "../lrd-platform" }
+quinn.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+rand_core.workspace = true

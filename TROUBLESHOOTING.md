@@ -1,0 +1,131 @@
+# Troubleshooting
+
+## First checks
+
+```bash
+lrd diagnostics      # platform, capture, monitors, codec, clipboard, ports
+lrd status           # identity, config summary
+lrd logs --limit 20  # security events
+```
+
+## Linux
+
+**"Wayland sessions are detected but the XDG portal/PipeWire capture backend is
+not implemented"**
+LRD 0.1.0 supports X11 only. At the login screen choose "Ubuntu on Xorg" /
+"Cinnamon (X11)" (on Linux Mint: edit the session from the login screen).
+Wayland support is planned via XDG Desktop Portal + PipeWire; the application
+does not try to bypass compositor restrictions.
+
+**"cannot open X11 display" / DISPLAY is not set**
+Run `lrdd` inside the graphical user session (not over SSH without X
+forwarding). `echo $DISPLAY` must print something like `:0`.
+
+**"the X server has no XTEST extension"**
+XTest is required for input injection. Standard Xorg servers include it; some
+kiosk setups disable it. Check with `xdpyinfo | grep XTEST`.
+
+**Capture works but input does not**
+Check `xdpyinfo | grep -i xtest`. Under XWayland some compositors restrict
+synthetic input; use a real X11 session.
+
+**No devices found by `lrd discover`**
+- Both computers must be on the same subnet and not on a "guest"/client-isolated
+  Wi-Fi network.
+- Allow UDP 47820 and 47821 in the firewall for the local subnet.
+- Some networks block broadcast and multicast; connect manually with
+  `lrd connect <ip>`.
+- Check that `lrdd` is running and printed its LAN IP.
+
+**Clipboard does not sync from a Linux host**
+X11 clipboard integration is not implemented in 0.1.0. Windows hosts support
+it; in tests the in-memory synthetic clipboard is used.
+
+## Windows
+
+**Firewall prompt on first start**
+Allow on private networks only, or add an inbound rule for UDP 47820 and 47821
+limited to the local subnet. LRD never changes firewall rules itself.
+
+**Elevated windows / UAC prompts are not visible or controllable**
+By design the agent runs as a normal user and cannot capture or control the
+secure desktop. Run the application in the target's normal desktop session.
+
+**After requesting remote lock, the screen stops updating**
+`LockWorkStation` switches to the secure desktop, which cannot be captured.
+Unlock on the remote machine; the session can then be ended from the
+controller.
+
+**SmartScreen / antivirus warning**
+The binaries are unsigned in 0.1.0. Build from source or verify the checksum.
+
+## Connection and authentication
+
+**"identity mismatch" / "peer identity mismatch"**
+The device at that address presented a different key than the pinned one
+(DHCP reassignment or a changed identity file). Verify the device, remove the
+old entry if intended (`lrd trust remove`, or delete the matching
+`known_devices` entry in the controller's `config.json`).
+
+**"too many failed attempts; try again in Ns"**
+Five failed password attempts from one IP caused a 60 s lockout. Wait and retry
+with the correct password.
+
+**"invalid password"**
+The password does not match the host's Argon2id hash. Reset on the host with
+`lrd password set`.
+
+**"password authentication is not configured on this device"**
+Set it on the host with `lrd password set`, or use `--auth approval` / pairing.
+
+**Approval prompt never appears on the host**
+`lrdd` must run in a terminal it can read (`stdin` or `/dev/tty`). If it was
+started as a background process without a terminal, only trusted devices or
+unattended password sessions work. Do not use `--approve-all` except on
+isolated test networks.
+
+**"no video codec is supported by both devices"**
+Controller and host must both support MJPEG (the only codec in 0.1.0). Update
+both sides to the same version.
+
+**"blocked"**
+The device ID is in the host's block list. Remove with `lrd unblock <id>` on
+the host.
+
+**Pairing code does not match**
+Both sides must use the same device identities. The code is derived from both
+device IDs; if that device's identity changed (key file regenerated), pair
+again.
+
+## Files
+
+**Transfer rejected with an error**
+- `permission_denied`: the host did not grant `file_transfer`.
+- `file_transfer_disabled`: `file_transfer_enabled` is false in the host config.
+- `invalid file name`: the name contains path separators, `..`, reserved
+  Windows names, control characters, etc. Rename the file.
+- `checksum mismatch` / `size mismatch`: the transfer was corrupted or
+  truncated; retry.
+- `resume_not_supported`: continuing an interrupted transfer is not implemented.
+
+## Configuration
+
+**Config file corrupt**
+LRD moves it to `config.json.corrupt` and starts with defaults. Restore the
+backup if needed. Check `lrd logs`.
+
+**Reset everything**
+Stop `lrdd`, delete the config directory (`~/.config/lrd` or
+`%APPDATA%\LRD`) and data directory. A new identity is generated on next start
+(paired devices must pair again).
+
+## Recording
+
+Recording is controller-side only (`lrd connect --record file.mjpeg`). The
+file contains concatenated JPEG frames; use a player that understands MJPEG or
+convert with `ffmpeg -i file.mjpeg out.mp4`.
+
+## Still stuck
+
+Collect `lrd diagnostics`, `lrd logs --limit 50`, and the `lrdd` terminal
+output. Do not share `identity.key` or `config.json` publicly.

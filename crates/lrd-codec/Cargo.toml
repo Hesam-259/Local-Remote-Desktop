@@ -1,0 +1,11 @@
+[package]
+name = "lrd-codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lrd-proto = { path = "../lrd-proto" }
+jpeg-encoder.workspace = true
+zune-jpeg.workspace = true
+thiserror.workspace = true

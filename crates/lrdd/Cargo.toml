@@ -1,0 +1,21 @@
+[package]
+name = "lrdd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lrdd"
+path = "src/main.rs"
+
+[dependencies]
+lrd-proto = { path = "../lrd-proto" }
+lrd-crypto = { path = "../lrd-crypto" }
+lrd-net = { path = "../lrd-net" }
+lrd-platform = { path = "../lrd-platform" }
+lrd-codec = { path = "../lrd-codec" }
+lrd-core = { path = "../lrd-core" }
+tokio.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+hex.workspace = true
