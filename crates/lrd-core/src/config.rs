@@ -80,6 +80,13 @@ pub struct Config {
     /// Where received files are stored. `None` means `<data_dir>/received`.
     #[serde(default)]
     pub receive_dir: Option<String>,
+    /// Folder whose files are offered read-only for download by controllers.
+    /// `None` means `<data_dir>/shared`.
+    #[serde(default)]
+    pub share_dir: Option<String>,
+    /// Device IDs marked as favorites by the local user (UI only).
+    #[serde(default)]
+    pub favorites: Vec<String>,
     #[serde(default)]
     pub startup_enabled: bool,
     #[serde(default = "default_fps")]
@@ -151,6 +158,8 @@ impl Default for Config {
             recording_enabled: false,
             recording_dir: None,
             receive_dir: None,
+            share_dir: None,
+            favorites: Vec::new(),
             startup_enabled: false,
             max_fps: default_fps(),
             max_bitrate_kbps: default_bitrate(),
@@ -311,6 +320,69 @@ impl Config {
         self.blocked_devices.len() != before
     }
 
+    pub fn is_favorite(&self, device_id: &str) -> bool {
+        self.favorites.iter().any(|f| f == device_id)
+    }
+
+    /// Toggle the favorite flag and return the new state.
+    pub fn toggle_favorite(&mut self, device_id: &str) -> bool {
+        if self.is_favorite(device_id) {
+            self.favorites.retain(|f| f != device_id);
+            false
+        } else {
+            self.favorites.push(device_id.to_string());
+            if self.favorites.len() > 256 {
+                self.favorites.remove(0);
+            }
+            true
+        }
+    }
+
+    /// Rename a known device and any matching trusted/blocked entry.
+    pub fn rename_device(&mut self, device_id: &str, new_name: &str) -> bool {
+        let name = new_name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        let name: String = name.chars().take(64).collect();
+        let mut changed = false;
+        if let Some(k) = self.known_devices.get_mut(device_id) {
+            k.name = name.clone();
+            changed = true;
+        }
+        for d in self
+            .trusted_devices
+            .iter_mut()
+            .filter(|d| d.device_id == device_id)
+        {
+            d.name = name.clone();
+            changed = true;
+        }
+        for d in self
+            .blocked_devices
+            .iter_mut()
+            .filter(|d| d.device_id == device_id)
+        {
+            d.name = name.clone();
+            changed = true;
+        }
+        changed
+    }
+
+    /// Update the permission set of a trusted device.
+    pub fn set_trusted_permissions(&mut self, device_id: &str, permissions: Permissions) -> bool {
+        if let Some(d) = self
+            .trusted_devices
+            .iter_mut()
+            .find(|d| d.device_id == device_id)
+        {
+            d.permissions = permissions;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Record a seen peer address and check for identity changes at the same
     /// address.
     pub fn check_tofu(&self, addr_key: &str, device_id: &str) -> TofuResult {
@@ -437,6 +509,9 @@ impl Paths {
     pub fn receive_dir(&self) -> PathBuf {
         self.data_dir.join("received")
     }
+    pub fn share_dir(&self) -> PathBuf {
+        self.data_dir.join("shared")
+    }
     pub fn recordings_dir(&self) -> PathBuf {
         self.data_dir.join("recordings")
     }
@@ -540,6 +615,25 @@ mod tests {
         cfg.trust(&id, "Laptop", Permissions::REMOTE_CONTROL, 300);
         assert!(cfg.revoke(&id));
         assert!(!cfg.revoke(&id));
+    }
+
+    #[test]
+    fn favorites_rename_and_trusted_permissions() {
+        let mut cfg = Config::default();
+        let id = "f".repeat(64);
+        assert!(!cfg.is_favorite(&id));
+        assert!(cfg.toggle_favorite(&id));
+        assert!(cfg.is_favorite(&id));
+        assert!(!cfg.toggle_favorite(&id));
+        cfg.remember_device(&id, "Old", "10.0.0.2:47821", 1);
+        cfg.trust(&id, "Old", Permissions::REMOTE_CONTROL, 2);
+        assert!(cfg.rename_device(&id, "  New Name  "));
+        assert_eq!(cfg.known_devices[&id].name, "New Name");
+        assert_eq!(cfg.trusted_devices[0].name, "New Name");
+        assert!(!cfg.rename_device(&id, "   "));
+        assert!(cfg.set_trusted_permissions(&id, Permissions::VIEW));
+        assert_eq!(cfg.trusted_devices[0].permissions, Permissions::VIEW);
+        assert!(!cfg.set_trusted_permissions(&"0".repeat(64), Permissions::VIEW));
     }
 
     #[test]

@@ -20,10 +20,10 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
-    MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -360,6 +360,36 @@ impl Input for WindowsInput {
         Self::send_key(vk, !pressed)
     }
 
+    fn text(&mut self, text: &str) -> Result<(), PlatformError> {
+        // KEYEVENTF_UNICODE injects characters directly, independent of the
+        // active keyboard layout; works for Persian and other scripts.
+        for unit in text.encode_utf16() {
+            for up in [false, true] {
+                let mut flags: KEYBD_EVENT_FLAGS = KEYEVENTF_UNICODE;
+                if up {
+                    flags |= KEYEVENTF_KEYUP;
+                }
+                let input = INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: 0,
+                            wScan: unit,
+                            dwFlags: flags,
+                            time: 0,
+                            dwExtraInfo: 0,
+                        },
+                    },
+                };
+                let n = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
+                if n != 1 {
+                    return Err(PlatformError::Other("SendInput(text) failed".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn release_all(&mut self) -> Result<(), PlatformError> {
         let keys: Vec<u16> = self.held_keys.drain().collect();
         for vk in keys {
@@ -561,6 +591,83 @@ fn _unused(_: HANDLE) {
     unsafe {
         let _ = CloseHandle;
     }
+}
+
+/// Encrypt a small secret (the device identity seed) for the current Windows
+/// user with DPAPI. Other users and other machines cannot decrypt it.
+pub fn protect_secret(plain: &[u8]) -> Result<Vec<u8>, PlatformError> {
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+    use windows_sys::Win32::System::Memory::LocalFree;
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: plain.len() as u32,
+        pbData: plain.as_ptr() as *mut u8,
+    };
+    let mut out = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptProtectData(
+            &input,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+    };
+    if ok == 0 || out.pbData.is_null() {
+        return Err(PlatformError::Other(format!(
+            "DPAPI CryptProtectData failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let data = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec() };
+    unsafe {
+        LocalFree(out.pbData as *mut _);
+    }
+    Ok(data)
+}
+
+/// Decrypt a secret produced by [`protect_secret`].
+pub fn unprotect_secret(blob: &[u8]) -> Result<Vec<u8>, PlatformError> {
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+    use windows_sys::Win32::System::Memory::LocalFree;
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: blob.len() as u32,
+        pbData: blob.as_ptr() as *mut u8,
+    };
+    let mut out = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &input,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+    };
+    if ok == 0 || out.pbData.is_null() {
+        return Err(PlatformError::Other(format!(
+            "DPAPI CryptUnprotectData failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let data = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec() };
+    unsafe {
+        LocalFree(out.pbData as *mut _);
+    }
+    Ok(data)
 }
 
 pub fn lock_workstation() -> Result<(), PlatformError> {

@@ -13,11 +13,10 @@ use lrd_crypto::{hash_password, pairing_code, Identity};
 use lrd_net::discovery::discover;
 use lrd_proto::{
     format_addr, parse_addr, AuthRequest, Codec, ControlMessage, InputEvent, Key, MouseButton,
-    Permissions, QualityUpdate,
+    Permissions,
 };
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -40,6 +39,7 @@ struct Cli {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(clippy::large_enum_variant)]
 enum Cmd {
     /// Show local identity, configuration and platform status.
     Status,

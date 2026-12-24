@@ -21,6 +21,11 @@ pub const DEFAULT_PORT: u16 = 47821;
 pub const MAX_CONTROL_LINE: usize = 256 * 1024;
 /// Maximum payload carried by one media datagram chunk.
 pub const MAX_CHUNK_PAYLOAD: usize = 1100;
+/// Largest encoded video frame accepted by the reassembler (16 MiB).
+/// Together with the 8-frame pending limit this bounds reassembly memory.
+pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+/// Largest width or height accepted in a video chunk header.
+pub const MAX_FRAME_DIMENSION: u16 = 8192;
 
 pub const DISCOVERY_MAGIC: &str = "LRD-DISCOVERY-1";
 pub const DISCOVERY_GROUP_V4: &str = "239.255.42.89";
@@ -358,7 +363,7 @@ pub struct SessionRequest {
     pub monitor_resolution: Option<(u32, u32)>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QualityUpdate {
     pub max_fps: Option<u32>,
     pub max_bitrate_kbps: Option<u32>,
@@ -482,6 +487,38 @@ pub enum ControlMessage {
         ok: bool,
         reason: Option<String>,
     },
+    // -- remote file listing and download from the host share folder --
+    /// Controller -> host: list the files offered by the host share folder.
+    FileListRequest {
+        transfer_id: u64,
+    },
+    /// Host -> controller: answer to `FileListRequest`.
+    FileList {
+        transfer_id: u64,
+        entries: Vec<RemoteFileEntry>,
+    },
+    /// Controller -> host: download one file from the share folder.
+    FileGet {
+        transfer_id: u64,
+        name: String,
+    },
+    /// Host -> controller: the download is accepted; bytes follow on a
+    /// unidirectional QUIC stream.
+    FileGetOffer {
+        transfer_id: u64,
+        name: String,
+        size: u64,
+        sha256: String,
+    },
+}
+
+/// One file in the host share folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteFileEntry {
+    pub name: String,
+    pub size: u64,
+    #[serde(default)]
+    pub modified: u64,
 }
 
 impl ControlMessage {
@@ -657,7 +694,6 @@ pub struct Reassembler {
 }
 
 struct PendingFrame {
-    header: Option<VideoChunkHeader>,
     received: usize,
     /// Chunks stored by their index so out-of-order datagrams reassemble in
     /// the correct order.
@@ -692,7 +728,12 @@ impl Reassembler {
     pub fn push(&mut self, datagram: &[u8]) -> Option<AssembledFrame> {
         let hdr = VideoChunkHeader::decode(datagram)?;
         let payload = &datagram[VIDEO_HEADER_LEN..];
-        if hdr.chunk_count == 0 || hdr.chunk_index >= hdr.chunk_count {
+        if hdr.chunk_count == 0
+            || hdr.chunk_index >= hdr.chunk_count
+            || hdr.chunk_count as usize * MAX_CHUNK_PAYLOAD > MAX_FRAME_BYTES
+            || hdr.width > MAX_FRAME_DIMENSION
+            || hdr.height > MAX_FRAME_DIMENSION
+        {
             self.chunks_dropped += 1;
             return None;
         }
@@ -712,7 +753,6 @@ impl Reassembler {
             .pending
             .entry(hdr.frame_id)
             .or_insert_with(|| PendingFrame {
-                header: Some(hdr),
                 received: 0,
                 parts: vec![None; hdr.chunk_count as usize],
                 nparts: hdr.chunk_count as usize,
@@ -882,6 +922,32 @@ mod tests {
         assert_eq!(f.header.width, 1920);
         assert!(f.header.keyframe);
         assert_eq!(f.payload, payload);
+    }
+
+    #[test]
+    fn reassembler_rejects_oversized_frame_headers() {
+        let hdr = VideoChunkHeader {
+            codec: Codec::Mjpeg,
+            monitor_id: 0,
+            width: 100,
+            height: 100,
+            frame_id: 1,
+            chunk_index: 0,
+            chunk_count: 65_000,
+            timestamp_us: 0,
+            keyframe: true,
+        };
+        let mut d = hdr.encode().to_vec();
+        d.extend_from_slice(&[1, 2, 3]);
+        let mut r = Reassembler::new();
+        assert!(r.push(&d).is_none());
+        assert_eq!(r.chunks_dropped, 1);
+        let mut hdr2 = hdr;
+        hdr2.chunk_count = 1;
+        hdr2.width = MAX_FRAME_DIMENSION + 1;
+        let mut d2 = hdr2.encode().to_vec();
+        d2.extend_from_slice(&[1]);
+        assert!(r.push(&d2).is_none());
     }
 
     #[test]

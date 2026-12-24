@@ -1,0 +1,25 @@
+[package]
+name = "lrd-gui"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-only"
+description = "Local Remote Desktop graphical application (Slint)"
+build = "build.rs"
+
+[[bin]]
+name = "lrd-desktop"
+path = "src/main.rs"
+
+[dependencies]
+lrd-core = { path = "../lrd-core" }
+lrd-proto = { path = "../lrd-proto" }
+lrd-crypto = { path = "../lrd-crypto" }
+lrd-net = { path = "../lrd-net" }
+lrd-platform = { path = "../lrd-platform" }
+lrd-codec = { path = "../lrd-codec" }
+slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2", "system-tray", "accessibility"] }
+tokio = { workspace = true }
+clap = { workspace = true }
+
+[build-dependencies]
+slint-build = "=1.18.1"

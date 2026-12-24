@@ -277,6 +277,8 @@ async fn run(args: Args) -> Result<(), String> {
                 approver,
                 backend,
                 audit: host_audit,
+                events: None,
+                live_cfg: None,
             },
             rx,
         )

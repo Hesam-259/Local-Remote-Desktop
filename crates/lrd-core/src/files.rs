@@ -118,11 +118,10 @@ pub fn sha256_file(path: &Path) -> Result<(u64, String), FileError> {
 pub struct FileReceiver {
     dest: PathBuf,
     part: PathBuf,
-    file: File,
+    file: Option<File>,
     hasher: Sha256,
     pub size: u64,
     pub written: u64,
-    started: bool,
 }
 
 impl FileReceiver {
@@ -143,11 +142,10 @@ impl FileReceiver {
         Ok(FileReceiver {
             dest,
             part,
-            file,
+            file: Some(file),
             hasher: Sha256::new(),
             size,
             written: offset,
-            started: offset == 0,
         })
     }
 
@@ -158,7 +156,11 @@ impl FileReceiver {
                 got: self.written + data.len() as u64,
             });
         }
-        self.file.write_all(data)?;
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| FileError::Io(std::io::Error::other("file already closed")))?;
+        file.write_all(data)?;
         self.hasher.update(data);
         self.written += data.len() as u64;
         Ok(())
@@ -166,8 +168,9 @@ impl FileReceiver {
 
     /// Finish the transfer: verify size and checksum, then move into place.
     pub fn finish(mut self, expected_sha256: &str) -> Result<PathBuf, FileError> {
-        self.file.flush()?;
-        drop(self.file);
+        if let Some(mut f) = self.file.take() {
+            f.flush()?;
+        }
         if self.written != self.size {
             let _ = std::fs::remove_file(&self.part);
             return Err(FileError::SizeMismatch {
@@ -191,10 +194,19 @@ impl FileReceiver {
             self.dest = unique_destination(dir, name)?;
         }
         std::fs::rename(&self.part, &self.dest)?;
-        Ok(self.dest)
+        Ok(self.dest.clone())
     }
 
     pub fn abort(self) {
+        let _ = std::fs::remove_file(&self.part);
+    }
+}
+
+/// Remove a partially written `.part` file when a receiver is dropped before
+/// `finish` (for example when the connection is lost or a transfer is
+/// cancelled). After `finish` renamed the file, `part` no longer exists.
+impl Drop for FileReceiver {
+    fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.part);
     }
 }

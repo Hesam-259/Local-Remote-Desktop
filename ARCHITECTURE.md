@@ -89,3 +89,25 @@
 - One monitor per session; switching is supported, simultaneous multi-monitor
   streaming is not.
 - No controller-side reconnection logic yet.
+
+
+## 0.2.0 update: graphical application layer
+
+```
+lrd-desktop (crates/lrd-gui)
+  ui/*.slint  <- Slint UI (en/fa, RTL layout, dark/light/system theme)
+  src/main.rs <- UI handlers, timers, tray, scenarios, autostart
+  src/backend.rs <- background host/controller tasks, reconnect loop
+        |
+        v
+lrd-core (auth, host, client, config, files, reconnect, i18n)
+        |
+        +--> lrd-net (QUIC/discovery), lrd-platform (X11/Win32/synthetic),
+             lrd-codec (MJPEG), lrd-crypto, lrd-proto
+```
+
+The GUI calls the same `run_host`/`connect` engines as the CLI. Host approval
+uses a channel (`Approver` implementation in the GUI); host events are sent to
+the UI through a typed event sink. The controller runs in a background Tokio
+task and streams UI messages over an mpsc channel so the Slint event loop never
+blocks on network or file operations. See `BUILD.md` for layout/RTL notes.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build an AppImage for Local Remote Desktop (LRD).
-# UNTESTED in 0.1.0. Downloads linuxdeploy at build time (requires internet);
-# the application itself never uses the internet.
+# Requires: cargo, linuxdeploy on PATH or downloadable from GitHub, FUSE only
+# to run the result (not to build it). Output: packaging/out/LRD-<version>-x86_64.AppImage
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -10,43 +10,50 @@ OUT="$ROOT/packaging/out"
 APPDIR="$OUT/LRD.AppDir"
 
 cd "$ROOT"
-cargo build --release --workspace
+if [ "${LRD_SKIP_BUILD:-0}" != "1" ]; then
+  cargo build --release --workspace
+fi
 
 rm -rf "$APPDIR"
-mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications"
-install -m 0755 target/release/lrd  "$APPDIR/usr/bin/lrd"
-install -m 0755 target/release/lrdd "$APPDIR/usr/bin/lrdd"
-
-cat > "$APPDIR/lrd-agent.desktop" <<'EOF'
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
+         "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+install -m 0755 target/release/lrd-desktop "$APPDIR/usr/bin/lrd-desktop"
+install -m 0755 target/release/lrd         "$APPDIR/usr/bin/lrd"
+install -m 0755 target/release/lrdd        "$APPDIR/usr/bin/lrdd"
+install -m 0644 crates/lrd-gui/assets/icon-256.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/lrd.png"
+cat > "$APPDIR/usr/share/applications/lrd-desktop.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=Local Remote Desktop Agent
-Exec=lrdd
-Terminal=true
+Name=Local Remote Desktop
+Name[fa]=میز راه دور محلی
+Comment=LAN-only remote desktop host and controller
+Exec=lrd-desktop
+Icon=lrd
+Terminal=false
 Categories=Network;RemoteAccess;
+StartupNotify=true
 EOF
-cp "$APPDIR/lrd-agent.desktop" "$APPDIR/usr/share/applications/"
-
-# Minimal launcher (the real binaries are CLI programs).
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-exec env PATH="$HERE/usr/bin:$PATH" lrdd "$@"
+export PATH="$HERE/usr/bin:$PATH"
+exec "$HERE/usr/bin/lrd-desktop" "$@"
 EOF
-chmod +x "$APPDIR/AppRun"
+chmod 0755 "$APPDIR/AppRun"
+# Top-level copies are needed by AppImage integration tools.
+cp "$APPDIR/usr/share/applications/lrd-desktop.desktop" "$APPDIR/lrd-desktop.desktop"
+cp "$APPDIR/usr/share/icons/hicolor/256x256/apps/lrd.png" "$APPDIR/lrd.png"
 
-# AppRun needs a top-level icon for some desktops; create a placeholder only if
-# an icon is supplied in packaging/lrd.png.
-if [ -f "$ROOT/packaging/lrd.png" ]; then
-  cp "$ROOT/packaging/lrd.png" "$APPDIR/lrd.png"
+LINUXDEPLOY="$(command -v linuxdeploy || true)"
+if [ -z "$LINUXDEPLOY" ]; then
+  LINUXDEPLOY="$OUT/linuxdeploy-x86_64.AppImage"
+  if [ ! -x "$LINUXDEPLOY" ]; then
+    echo "linuxdeploy not found; downloading it into $OUT ..."
+    curl -fL -o "$LINUXDEPLOY" \
+      https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+    chmod +x "$LINUXDEPLOY"
+  fi
 fi
-
-if [ ! -x "$OUT/linuxdeploy-x86_64.AppImage" ]; then
-  curl -L -o "$OUT/linuxdeploy-x86_64.AppImage" \
-    https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-  chmod +x "$OUT/linuxdeploy-x86_64.AppImage"
-fi
-
-cd "$OUT"
-OUTPUT="LRD-${VERSION}-x86_64.AppImage" ./linuxdeploy-x86_64.AppImage --appdir "$APPDIR" --output appimage
+"$LINUXDEPLOY" --appdir "$APPDIR" --output appimage
+mv LRD-*.AppImage "$OUT/LRD-${VERSION}-x86_64.AppImage" 2>/dev/null || true
 echo "Built $OUT/LRD-${VERSION}-x86_64.AppImage"

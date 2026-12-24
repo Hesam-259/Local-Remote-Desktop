@@ -75,3 +75,16 @@ encode time and dropped chunk counts.
 - Reassembler holds ≤ 8 incomplete frames and discards the oldest.
 - Input is reliable and independent from the video datagram path (QUIC streams
   are not blocked by lost datagrams).
+
+
+## 0.2.0 GUI observations (not a benchmark)
+
+The GUI scenario runs on Xephyr (virtual X11, software renderer) with the
+synthetic 1280x720 capture backend and loopback QUIC reported approximately
+4 FPS and about 965 kbps in the controller stats line at the tour's default
+throttled capture settings, with 0 dropped frames and 5 ms QUIC RTT. These
+numbers come from the scenario log, not a controlled benchmark, and do not
+represent physical hardware, real screen capture or a real LAN. The release
+binary sizes are about 11 MB per executable (`lrd-desktop`) before packaging;
+the `.deb` is 12 MB. No memory-growth measurement of a long GUI session was
+completed.

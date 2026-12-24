@@ -1,0 +1,1887 @@
+// Local Remote Desktop — main application window and system tray.
+// Everything here is wired to real backend callbacks in src/main.rs.
+
+import { Theme, Icons, Strings } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { AppButton, IconButton, Card, ToggleSwitch, TextField, FieldLabel, Pill, NavItem, StatCard, Divider, SectionTitle, Hint, ProgressBar, SliderRow } from "components.slint";
+
+export { Theme, Icons, Strings }
+
+export struct DeviceRow {
+    device_id: string,
+    name: string,
+    address: string,
+    unattended: bool,
+    paired: bool,
+    favorite: bool,
+    permissions: string,
+    discovered: bool,
+}
+export struct HistoryRow { title: string, subtitle: string, when: string, ok: bool }
+export struct EventRow { time: string, event: string, detail: string, tone: int }
+export struct SessionRow { name: string, address: string, permissions: string, since: string }
+export struct MonitorRow { id: int, label: string }
+export struct RemoteFileRow { name: string, size: string }
+export struct ChatRow { who: string, text: string, mine: bool }
+export struct DiagRow { label: string, value: string, ok: int }
+
+component DeviceItem inherits Rectangle {
+    in property <DeviceRow> d;
+    in property <bool> show-pair: true;
+    callback connect-now();
+    callback pair-now();
+    callback toggle-favorite();
+    callback block-now();
+
+    height: 56px;
+    width: 100%;
+    border-radius: 10px;
+    background: ta.has-hover ? Theme.surface2 : transparent;
+
+    ta := TouchArea {
+        x: 0; y: 0; width: 100%; height: 100%;
+        mouse-cursor: pointer;
+        double-clicked => { root.connect-now(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        alignment: LayoutAlignment.space-between;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        HorizontalLayout {
+            layout-order: Theme.rtl ? 1 : 0;
+            spacing: 10px;
+            alignment: LayoutAlignment.start;
+            cross-axis-alignment: CrossAxisAlignment.center;
+            Rectangle {
+                layout-order: Theme.rtl ? 3 : 0;
+                width: 38px; height: 38px; border-radius: 10px;
+                background: Theme.accent_soft;
+                Image { source: Icons.devices; width: 19px; height: 19px; x: 9.5px; y: 9.5px; }
+            }
+            VerticalLayout {
+                layout-order: Theme.rtl ? 2 : 1;
+                spacing: 1px;
+                width: 200px;
+                Text {
+                    text: root.d.name;
+                    color: Theme.text;
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    overflow: elide;
+                    horizontal-alignment: Theme.rtl ? right : left;
+                }
+                Text {
+                    text: root.d.address + "  ·  " + root.d.device_id;
+                    color: Theme.dim;
+                    font-size: 11.5px;
+                    overflow: elide;
+                    horizontal-alignment: Theme.rtl ? right : left;
+                }
+            }
+            if root.d.paired : Pill { layout-order: Theme.rtl ? 1 : 2; label: Strings.paired_badge; tone: Theme.success; bg: Theme.success_soft; }
+            if root.d.unattended : Pill { layout-order: Theme.rtl ? 0 : 3; label: Strings.unattended_badge; tone: Theme.accent_text; bg: Theme.accent_soft; }
+        }
+
+        HorizontalLayout {
+            layout-order: Theme.rtl ? 0 : 1;
+            spacing: 4px;
+            alignment: LayoutAlignment.end;
+            cross-axis-alignment: CrossAxisAlignment.center;
+            IconButton {
+                layout-order: Theme.rtl ? 2 : 0;
+                icon: root.d.favorite ? Icons.star_filled : Icons.star;
+                tip: Strings.favorites;
+                clicked => { root.toggle-favorite(); }
+            }
+            AppButton {
+                layout-order: Theme.rtl ? 1 : 1;
+                label: Strings.connect;
+                primary: true;
+                btn-width: 92px;
+                btn-height: 34px;
+                clicked => { root.connect-now(); }
+            }
+            if root.show-pair : AppButton {
+                layout-order: Theme.rtl ? 0 : 2;
+                label: Strings.pair;
+                btn-width: 82px;
+                btn-height: 34px;
+                clicked => { root.pair-now(); }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    // window / navigation
+    in-out property <int> current-view: 0;
+    in-out property <bool> dark: true;
+    in-out property <bool> rtl: false;
+    in-out property <string> lang-code: "en";
+    in-out property <string> theme-mode: "dark";
+    in-out property <string> version-text: "0.2.0";
+    // identity / host
+    in-out property <string> device-name: "";
+    in-out property <string> device-id: "";
+    in-out property <string> device-id-short: "";
+    in-out property <string> local-address: "";
+    in-out property <bool> password-set: false;
+    in-out property <bool> hosting: false;
+    in-out property <string> host-warning: "";
+    in-out property <string> host-display: "";
+    in-out property <string> host-config-path: "";
+    in-out property <int> active-session-count: 0;
+    in-out property <bool> synthetic-backend: false;
+    in-out property <string> search-query: "";
+    // toast
+    in-out property <string> toast-text: "";
+    in-out property <int> toast-seq: 0;
+    in-out property <bool> toast-error: false;
+    in-out property <bool> toast-visible: false;
+    // settings forms
+    in-out property <string> form-device-name: "";
+    in-out property <string> form-port: "";
+    in-out property <string> form-bitrate: "";
+    in-out property <string> form-receive-dir: "";
+    in-out property <string> form-share-dir: "";
+    in-out property <string> form-record-dir: "";
+    in-out property <string> form-new-password: "";
+    in-out property <string> form-confirm-password: "";
+    in-out property <int> form-fps: 60;
+    in-out property <int> form-quality: 75;
+    in-out property <bool> cfg-startup: false;
+    in-out property <bool> cfg-recording: false;
+    in-out property <bool> cfg-clipboard: true;
+    in-out property <bool> cfg-file-transfer: true;
+    in-out property <bool> cfg-unattended: false;
+    in-out property <bool> cfg-require-trusted: true;
+    in-out property <bool> cfg-allow-pairing: true;
+    in-out property <bool> dp-view: true;
+    in-out property <bool> dp-mouse: true;
+    in-out property <bool> dp-keyboard: true;
+    in-out property <bool> dp-clipboard: true;
+    in-out property <bool> dp-file: true;
+    in-out property <bool> dp-display: true;
+    in-out property <bool> dp-system: true;
+    in-out property <bool> tp-view: true;
+    in-out property <bool> tp-mouse: true;
+    in-out property <bool> tp-keyboard: true;
+    in-out property <bool> tp-clipboard: true;
+    in-out property <bool> tp-file: true;
+    in-out property <bool> tp-display: true;
+    in-out property <bool> tp-system: true;
+    // connect dialog
+    in-out property <bool> connect-visible: false;
+    in-out property <string> connect-target-name: "";
+    in-out property <string> connect-address: "";
+    in-out property <string> connect-device-id: "";
+    in-out property <int> connect-auth: 0;
+    in-out property <string> connect-password: "";
+    in-out property <string> connect-code: "";
+    in-out property <bool> connect-view-only: false;
+    in-out property <bool> req-control: true;
+    in-out property <bool> req-clipboard: true;
+    in-out property <bool> req-files: true;
+    in-out property <bool> req-system: true;
+    in-out property <bool> connect-busy: false;
+    in-out property <string> connect-error: "";
+    in-out property <string> connect-busy-text: "";
+    in-out property <bool> connect-pair-mode: false;
+    // approval dialog
+    in-out property <bool> approval-visible: false;
+    in-out property <string> approval-name: "";
+    in-out property <string> approval-id: "";
+    in-out property <string> approval-addr: "";
+    in-out property <string> approval-perms: "";
+    in-out property <string> approval-kind: "";
+    in-out property <string> approval-code: "";
+    in-out property <string> approval-message: "";
+    // rename / permissions dialogs
+    in-out property <bool> rename-visible: false;
+    in-out property <string> rename-device-id: "";
+    in-out property <string> rename-value: "";
+    in-out property <bool> perm-visible: false;
+    in-out property <string> perm-device-id: "";
+    in-out property <string> perm-device-name: "";
+    in-out property <bool> pm-control: true;
+    in-out property <bool> pm-clipboard: true;
+    in-out property <bool> pm-files: true;
+    in-out property <bool> pm-display: true;
+    in-out property <bool> pm-system: true;
+    // viewer
+    in-out property <bool> viewer-has-image: false;
+    in-out property <image> viewer-image;
+    in-out property <int> viewer-source-width: 0;
+    in-out property <int> viewer-source-height: 0;
+    in-out property <bool> viewer-fit: true;
+    in-out property <bool> viewer-fullscreen: false;
+    in-out property <int> viewer-state: 2;
+    in-out property <string> viewer-state-text: "";
+    in-out property <string> viewer-error: "";
+    in-out property <string> viewer-peer-name: "";
+    in-out property <string> viewer-peer-id: "";
+    in-out property <string> viewer-perms: "";
+    in-out property <string> viewer-codec: "";
+    in-out property <string> viewer-session-id: "";
+    in-out property <string> viewer-monitor-name: "";
+    in-out property <string> viewer-fps: "0";
+    in-out property <string> viewer-kbps: "0";
+    in-out property <string> viewer-rtt: "0";
+    in-out property <string> viewer-res: "";
+    in-out property <string> viewer-dropped: "0";
+    in-out property <string> viewer-decode: "0";
+    in-out property <int> viewer-side-panel: 0;
+    in-out property <string> viewer-chat-input: "";
+    in-out property <string> viewer-file-path: "";
+    in-out property <string> viewer-download-dir: "";
+    in-out property <string> viewer-progress-text: "";
+    in-out property <float> viewer-progress: 0;
+    in-out property <bool> viewer-recording: false;
+    in-out property <string> viewer-record-path: "";
+    in-out property <bool> viewer-clipboard-on: true;
+    in-out property <bool> viewer-can-reconnect: false;
+    in-out property <int> viewer-fps-setting: 60;
+    in-out property <int> viewer-quality-setting: 75;
+    in-out property <string> viewer-bitrate-setting: "";
+    in-out property <int> viewer-tab: 1;
+    in-out property <string> viewer-chat-draft: "";
+
+    // lists
+    in-out property <[DeviceRow]> devices;
+    in-out property <[DeviceRow]> favorites;
+    in-out property <[DeviceRow]> trusted;
+    in-out property <[DeviceRow]> blocked;
+    in-out property <[HistoryRow]> history;
+    in-out property <[EventRow]> events;
+    in-out property <[SessionRow]> sessions;
+    in-out property <[MonitorRow]> monitors;
+    in-out property <[RemoteFileRow]> remote-files;
+    in-out property <[ChatRow]> chat;
+    in-out property <[DiagRow]> diag;
+
+    // ---- callbacks into Rust ----
+    callback select-view(int);
+    callback set-language(string);
+    callback set-theme(string);
+    callback toggle-hosting();
+    callback refresh-discovered();
+    callback copy-device-id();
+    callback open-manual-connect();
+    callback open-connect(string, string, string);
+    callback open-pair(string, string, string);
+    callback close-connect();
+    callback submit-connect();
+    callback set-connect-auth(int);
+    callback approval-response(bool);
+    callback device-toggle-favorite(string);
+    callback device-block(string);
+    callback device-unblock(string);
+    callback device-revoke(string);
+    callback open-rename(string, string);
+    callback close-rename();
+    callback submit-rename();
+    callback open-perms(string, string);
+    callback close-perms();
+    callback submit-perms();
+    callback search-changed(string);
+    callback policy-toggle(string, bool);
+    callback policy-perm(string, string, bool);
+    callback rename-self();
+    callback apply-port();
+    callback set-password();
+    callback clear-password();
+    callback save-stream(string, int);
+    callback apply-bitrate();
+    callback save-path(string);
+    callback run-diagnostics();
+    callback clear-history();
+    callback viewer-input-move(float, float);
+    callback viewer-mouse-button(int, bool);
+    callback viewer-scroll(float, float);
+    callback viewer-key(string, bool, bool, bool, bool, bool);
+    callback viewer-set-fit(bool);
+    callback viewer-toggle-fullscreen();
+    callback viewer-set-side(int);
+    callback viewer-disconnect();
+    callback viewer-reconnect();
+    callback viewer-select-monitor(int);
+    callback viewer-quality(string, int);
+    callback viewer-apply-bitrate();
+    callback viewer-toggle-clipboard(bool);
+    callback viewer-send-chat();
+    callback viewer-send-file();
+    callback viewer-list-files();
+    callback viewer-download(string);
+    callback viewer-record-toggle();
+    callback viewer-clipboard-get();
+    callback viewer-clipboard-send();
+    callback viewer-lock();
+
+    title: Strings.app_name;
+    width: 1260px;
+    height: 820px;
+    background: Theme.bg;
+    icon: Icons.logo_small;
+    default-font-family: Theme.font;
+    default-font-size: 13px;
+
+    // page titles
+    function page-title() -> string {
+        if root.current-view == 0 { return Strings.nav_dashboard; }
+        if root.current-view == 1 { return Strings.nav_devices; }
+        if root.current-view == 2 { return Strings.nav_host; }
+        if root.current-view == 3 { return Strings.nav_settings; }
+        return Strings.nav_diagnostics;
+    }
+    function page-subtitle() -> string {
+        if root.current-view == 0 { return Strings.tagline; }
+        if root.current-view == 1 { return Strings.nearby_hint; }
+        if root.current-view == 2 { return Strings.remote_access_desc; }
+        if root.current-view == 3 { return Strings.settings_desc; }
+        return Strings.diag_firewall_hint;
+    }
+
+    // =====================================================================
+    // Toast
+    // =====================================================================
+    Timer {
+        interval: 3600ms;
+        running: root.toast-visible;
+        triggered => { root.toast-visible = false; }
+    }
+    changed toast-seq => { root.toast-visible = root.toast-text != ""; }
+
+    // =====================================================================
+    // Sidebar
+    // =====================================================================
+    Rectangle {
+        x: Theme.rtl ? root.width - 238px : 0px;
+        y: 0px;
+        width: 238px;
+        height: root.height;
+        background: Theme.surface;
+        Rectangle {
+            x: Theme.rtl ? 0px : parent.width - 1px;
+            y: 0px; width: 1px; height: 100%;
+            background: Theme.border;
+        }
+        VerticalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 18px;
+            padding-bottom: 16px;
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: LayoutAlignment.start;
+                cross-axis-alignment: CrossAxisAlignment.center;
+                Image { layout-order: Theme.rtl ? 1 : 0; source: Icons.logo; width: 36px; height: 36px; }
+                VerticalLayout {
+                    layout-order: Theme.rtl ? 0 : 1;
+                    spacing: 0px;
+                    Text {
+                        text: Strings.app_name;
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 700;
+                        horizontal-alignment: Theme.rtl ? right : left;
+                    }
+                    Text {
+                        text: "v" + root.version-text;
+                        color: Theme.dim;
+                        font-size: 11px;
+                        horizontal-alignment: Theme.rtl ? right : left;
+                    }
+                }
+            }
+            Rectangle { height: 14px; }
+
+            NavItem { label: Strings.nav_dashboard; icon: Icons.dashboard; selected: root.current-view == 0; clicked => { root.select-view(0); } }
+            NavItem { label: Strings.nav_devices; icon: Icons.devices; selected: root.current-view == 1; badge: root.devices.length > 0 ? "" + root.devices.length : ""; clicked => { root.select-view(1); } }
+            NavItem { label: Strings.nav_host; icon: Icons.host; selected: root.current-view == 2; badge: root.active-session-count > 0 ? "" + root.active-session-count : ""; clicked => { root.select-view(2); } }
+            NavItem { label: Strings.nav_settings; icon: Icons.settings; selected: root.current-view == 3; clicked => { root.select-view(3); } }
+            NavItem { label: Strings.nav_diagnostics; icon: Icons.diagnostics; selected: root.current-view == 4; clicked => { root.select-view(4); } }
+
+            Rectangle { height: 8px; }
+
+            // Remote access summary card
+            Rectangle {
+                height: 86px;
+                width: 100%;
+                border-radius: 12px;
+                background: root.hosting ? Theme.success_soft : Theme.surface2;
+                border-width: 1px;
+                border-color: root.hosting ? transparent : Theme.border;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: LayoutAlignment.space-between;
+                        cross-axis-alignment: CrossAxisAlignment.center;
+                        Text {
+                            layout-order: Theme.rtl ? 1 : 0;
+                            text: Strings.remote_access;
+                            color: root.hosting ? Theme.success : Theme.dim;
+                            font-size: 12px;
+                            font-weight: 700;
+                        }
+                        ToggleSwitch {
+                            layout-order: Theme.rtl ? 0 : 1;
+                            checked: root.hosting;
+                            toggled(v) => { root.toggle-hosting(); }
+                        }
+                    }
+                    Text {
+                        text: root.hosting ? Strings.remote_access_on : Strings.remote_access_off;
+                        color: Theme.text;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: Theme.rtl ? right : left;
+                    }
+                    Text {
+                        text: root.hosting ? root.local-address : Strings.host_stopped_desc;
+                        color: Theme.dim;
+                        font-size: 11px;
+                        overflow: elide;
+                        horizontal-alignment: Theme.rtl ? right : left;
+                    }
+                }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: LayoutAlignment.start;
+                cross-axis-alignment: CrossAxisAlignment.center;
+                AppButton {
+                    layout-order: Theme.rtl ? 1 : 0;
+                    label: root.lang-code == "fa" ? Strings.english : Strings.persian;
+                    show-icon: true;
+                    icon: Icons.globe;
+                    btn-width: (parent.width - 8px) / 2;
+                    btn-height: 34px;
+                    clicked => { root.set-language(root.lang-code == "fa" ? "en" : "fa"); }
+                }
+                AppButton {
+                    layout-order: Theme.rtl ? 0 : 1;
+                    label: root.dark ? Strings.dark : Strings.light;
+                    show-icon: true;
+                    icon: root.dark ? Icons.moon : Icons.sun;
+                    btn-width: (parent.width - 8px) / 2;
+                    btn-height: 34px;
+                    clicked => { root.set-theme(root.dark ? "light" : "dark"); }
+                }
+            }
+            Text {
+                text: Strings.about_desc;
+                color: Theme.faint;
+                font-size: 10.5px;
+                wrap: word-wrap;
+                horizontal-alignment: Theme.rtl ? right : left;
+            }
+        }
+    }
+
+    // =====================================================================
+    // Page area (header + scrollable page content)
+    // =====================================================================
+    Rectangle {
+        x: Theme.rtl ? 0px : 238px;
+        y: 0px;
+        width: root.width - 238px;
+        height: root.height;
+        background: Theme.bg;
+
+        // Header
+        Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width; height: 76px;
+            background: Theme.bg;
+            HorizontalLayout {
+                padding-left: 26px; padding-right: 26px;
+                spacing: 12px;
+                alignment: LayoutAlignment.space-between;
+                cross-axis-alignment: CrossAxisAlignment.center;
+                VerticalLayout {
+                    layout-order: Theme.rtl ? 1 : 0;
+                    spacing: 2px;
+                    Text {
+                        text: root.page-title();
+                        color: Theme.text;
+                        font-size: 21px;
+                        font-weight: 700;
+                        horizontal-alignment: Theme.rtl ? right : left;
+                    }
+                    Text {
+                        text: root.page-subtitle();
+                        color: Theme.dim;
+                        font-size: 12px;
+                        overflow: elide;
+                        horizontal-alignment: Theme.rtl ? right : left;
+                    }
+                }
+                HorizontalLayout {
+                    layout-order: Theme.rtl ? 0 : 1;
+                    spacing: 8px;
+                    alignment: LayoutAlignment.end;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    if root.current-view == 0 || root.current-view == 1 : AppButton {
+                        layout-order: Theme.rtl ? 3 : 0;
+                        label: Strings.discover_now;
+                        show-icon: true;
+                        icon: Icons.refresh;
+                        btn-width: 140px;
+                        clicked => { root.refresh-discovered(); }
+                    }
+                    if root.current-view == 0 || root.current-view == 1 : AppButton {
+                        layout-order: Theme.rtl ? 2 : 1;
+                        label: Strings.manual_connect;
+                        show-icon: true;
+                        icon: Icons.plus;
+                        primary: true;
+                        btn-width: 172px;
+                        clicked => { root.open-manual-connect(); }
+                    }
+                    if root.current-view == 2 : AppButton {
+                        layout-order: Theme.rtl ? 1 : 2;
+                        label: root.hosting ? Strings.stop_hosting : Strings.start_hosting;
+                        show-icon: true;
+                        icon: root.hosting ? Icons.w_power : Icons.power;
+                        primary: !root.hosting;
+                        danger: root.hosting;
+                        btn-width: 130px;
+                        clicked => { root.toggle-hosting(); }
+                    }
+                    if root.current-view == 4 : AppButton {
+                        layout-order: Theme.rtl ? 0 : 3;
+                        label: Strings.run_diagnostics;
+                        show-icon: true;
+                        icon: Icons.diagnostics;
+                        primary: true;
+                        btn-width: 150px;
+                        clicked => { root.run-diagnostics(); }
+                    }
+                }
+            }
+        }
+
+        // Scrollable content
+        ScrollView {
+            x: 0px;
+            y: 76px;
+            width: parent.width;
+            height: parent.height - 76px;
+            content-width: root.width - 238px;
+            content-height: scroll-body.preferred-height;
+            scroll-body := VerticalLayout {
+                width: root.width - 238px;
+                padding-left: 26px;
+                padding-right: 26px;
+                padding-bottom: 26px;
+                padding-top: 4px;
+                spacing: 16px;
+
+                // ---------------- Dashboard ----------------
+                if root.current-view == 0 : VerticalLayout {
+                    spacing: 16px;
+                    HorizontalLayout {
+                        spacing: 14px;
+                        StatCard { label: Strings.this_device; value: root.device-name; hint: root.local-address; dot: Theme.accent; }
+                        StatCard { label: Strings.remote_access; value: root.hosting ? Strings.remote_access_on : Strings.remote_access_off; hint: root.hosting ? Strings.host_running_desc : Strings.host_stopped_desc; dot: root.hosting ? Theme.success : Theme.dim; }
+                        StatCard { label: Strings.active_sessions; value: "" + root.active-session-count; hint: root.password-set ? Strings.password_status + ": " + Strings.password_set : Strings.password_status + ": " + Strings.password_not_set; dot: Theme.accent; }
+                    }
+                    HorizontalLayout {
+                        spacing: 16px;
+                        vertical-stretch: 1;
+                        Card {
+                            title: Strings.nearby_computers;
+                            subtitle: Strings.nearby_hint;
+                            VerticalLayout {
+                                spacing: 2px;
+                                if root.devices.length == 0 : Rectangle {
+                                    height: 150px;
+                                    VerticalLayout {
+                                        alignment: LayoutAlignment.center;
+                                        spacing: 10px;
+                                        Image { source: Icons.wifi; width: 34px; height: 34px; }
+                                        Text { text: Strings.no_devices; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; horizontal-alignment: center; }
+                                        AppButton { label: Strings.manual_connect; primary: true; btn-width: 180px; clicked => { root.open-manual-connect(); } }
+                                    }
+                                }
+                                for d in root.devices : DeviceItem {
+                                    d: d;
+                                    connect-now => { root.open-connect(d.device_id, d.address, d.name); }
+                                    pair-now => { root.open-pair(d.device_id, d.address, d.name); }
+                                    toggle-favorite => { root.device-toggle-favorite(d.device_id); }
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 16px;
+                            Card {
+                                title: Strings.this_device;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: LayoutAlignment.start;
+                                    cross-axis-alignment: CrossAxisAlignment.center;
+                                    Rectangle { layout-order: Theme.rtl ? 1 : 0; width: 42px; height: 42px; border-radius: 12px; background: Theme.accent_soft; Image { source: Icons.devices; width: 21px; height: 21px; x: 10.5px; y: 10.5px; } }
+                                    VerticalLayout {
+                                        layout-order: Theme.rtl ? 0 : 1;
+                                        spacing: 1px;
+                                        Text { text: root.device-name; color: Theme.text; font-size: 14px; font-weight: 700; horizontal-alignment: Theme.rtl ? right : left; }
+                                        Text { text: root.local-address; color: Theme.dim; font-size: 12px; horizontal-alignment: Theme.rtl ? right : left; }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: LayoutAlignment.start;
+                                    cross-axis-alignment: CrossAxisAlignment.center;
+                                    Text { layout-order: Theme.rtl ? 2 : 0; text: Strings.device_id; color: Theme.dim; font-size: 12px; }
+                                    Text { layout-order: Theme.rtl ? 1 : 1; text: root.device-id-short; color: Theme.text; font-size: 12px; font-weight: 600; }
+                                    AppButton { layout-order: Theme.rtl ? 0 : 2; label: Strings.copy; btn-width: 70px; btn-height: 28px; quiet: true; clicked => { root.copy-device-id(); } }
+                                }
+                                if !root.password-set : Text {
+                                    text: Strings.host_password_warning;
+                                    color: Theme.warn;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                    horizontal-alignment: Theme.rtl ? right : left;
+                                }
+                            }
+                            Card {
+                                title: Strings.recent_connections;
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    if root.history.length == 0 : Text { text: Strings.no_history; color: Theme.dim; font-size: 12.5px; horizontal-alignment: Theme.rtl ? right : left; }
+                                    for h in root.history : Rectangle {
+                                        height: 44px;
+                                        width: 100%;
+                                        HorizontalLayout {
+                                            padding-left: 6px; padding-right: 6px;
+                                            spacing: 8px;
+                                            alignment: LayoutAlignment.space-between;
+                                            cross-axis-alignment: CrossAxisAlignment.center;
+                                            VerticalLayout {
+                                                layout-order: Theme.rtl ? 1 : 0;
+                                                spacing: 0px;
+                                                Text { text: h.title; color: Theme.text; font-size: 12.5px; font-weight: 600; overflow: elide; horizontal-alignment: Theme.rtl ? right : left; }
+                                                Text { text: h.subtitle; color: Theme.dim; font-size: 11px; overflow: elide; horizontal-alignment: Theme.rtl ? right : left; }
+                                            }
+                                            Text { layout-order: Theme.rtl ? 0 : 1; text: h.when; color: h.ok ? Theme.dim : Theme.danger; font-size: 11px; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---------------- Devices ----------------
+                if root.current-view == 1 : VerticalLayout {
+                    spacing: 16px;
+                    TextField {
+                        width: 360px;
+                        value: root.search-query;
+                        placeholder: Strings.search_placeholder;
+                        edited(t) => { root.search-changed(t); }
+                    }
+                    if root.favorites.length > 0 : Card {
+                        title: Strings.favorites;
+                        VerticalLayout {
+                            spacing: 2px;
+                            for d in root.favorites : DeviceItem {
+                                d: d;
+                                connect-now => { root.open-connect(d.device_id, d.address, d.name); }
+                                pair-now => { root.open-pair(d.device_id, d.address, d.name); }
+                                toggle-favorite => { root.device-toggle-favorite(d.device_id); }
+                            }
+                        }
+                    }
+                    Card {
+                        title: Strings.nearby_computers;
+                        subtitle: Strings.nearby_hint;
+                        VerticalLayout {
+                            spacing: 2px;
+                            if root.devices.length == 0 : VerticalLayout {
+                                spacing: 10px;
+                                padding: 12px;
+                                alignment: LayoutAlignment.center;
+                                Image { source: Icons.wifi; width: 34px; height: 34px; }
+                                Text { text: Strings.no_devices; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; horizontal-alignment: center; }
+                                AppButton { label: Strings.manual_connect; primary: true; btn-width: 180px; clicked => { root.open-manual-connect(); } }
+                            }
+                            for d in root.devices : DeviceItem {
+                                d: d;
+                                connect-now => { root.open-connect(d.device_id, d.address, d.name); }
+                                pair-now => { root.open-pair(d.device_id, d.address, d.name); }
+                                toggle-favorite => { root.device-toggle-favorite(d.device_id); }
+                            }
+                        }
+                    }
+                    Card {
+                        title: Strings.trusted_devices;
+                        VerticalLayout {
+                            spacing: 2px;
+                            if root.trusted.length == 0 : Text { text: Strings.no_trusted; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                            for d in root.trusted : Rectangle {
+                                height: 54px;
+                                width: 100%;
+                                border-radius: 10px;
+                                background: ta.has-hover ? Theme.surface2 : transparent;
+                                ta := TouchArea { x: 0; y: 0; width: 100%; height: 100%; }
+                                HorizontalLayout {
+                                    padding-left: 10px; padding-right: 10px;
+                                    spacing: 8px;
+                                    alignment: LayoutAlignment.space-between;
+                                    cross-axis-alignment: CrossAxisAlignment.center;
+                                    VerticalLayout {
+                                        layout-order: Theme.rtl ? 1 : 0;
+                                        spacing: 1px;
+                                        width: 260px;
+                                        Text { text: d.name; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; horizontal-alignment: Theme.rtl ? right : left; }
+                                        Text { text: d.device_id + "  ·  " + d.permissions; color: Theme.dim; font-size: 11px; overflow: elide; horizontal-alignment: Theme.rtl ? right : left; }
+                                    }
+                                    HorizontalLayout {
+                                        layout-order: Theme.rtl ? 0 : 1;
+                                        spacing: 4px;
+                                        alignment: LayoutAlignment.end;
+                                        cross-axis-alignment: CrossAxisAlignment.center;
+                                        AppButton { layout-order: Theme.rtl ? 3 : 0; label: Strings.device_permissions; btn-width: 104px; btn-height: 32px; clicked => { root.open-perms(d.device_id, d.name); } }
+                                        AppButton { layout-order: Theme.rtl ? 2 : 1; label: Strings.rename; btn-width: 82px; btn-height: 32px; clicked => { root.open-rename(d.device_id, d.name); } }
+                                        IconButton { layout-order: Theme.rtl ? 1 : 2; icon: Icons.trash; danger: true; size: 32px; clicked => { root.device-revoke(d.device_id); } }
+                                        IconButton { layout-order: Theme.rtl ? 0 : 3; icon: Icons.ban; danger: true; size: 32px; clicked => { root.device-block(d.device_id); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Card {
+                        title: Strings.blocked_devices;
+                        VerticalLayout {
+                            spacing: 2px;
+                            if root.blocked.length == 0 : Text { text: Strings.no_blocked; color: Theme.dim; font-size: 12.5px; horizontal-alignment: Theme.rtl ? right : left; }
+                            for d in root.blocked : Rectangle {
+                                height: 48px;
+                                width: 100%;
+                                HorizontalLayout {
+                                    padding-left: 10px; padding-right: 10px;
+                                    spacing: 8px;
+                                    alignment: LayoutAlignment.space-between;
+                                    cross-axis-alignment: CrossAxisAlignment.center;
+                                    VerticalLayout {
+                                        layout-order: Theme.rtl ? 1 : 0;
+                                        spacing: 1px;
+                                        Text { text: d.name; color: Theme.text; font-size: 13px; font-weight: 600; horizontal-alignment: Theme.rtl ? right : left; }
+                                        Text { text: d.device_id; color: Theme.dim; font-size: 11px; horizontal-alignment: Theme.rtl ? right : left; }
+                                    }
+                                    AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.unblock; btn-width: 96px; btn-height: 32px; clicked => { root.device-unblock(d.device_id); } }
+                                }
+                            }
+                        }
+                    }
+                    Card {
+                        title: Strings.history;
+                        VerticalLayout {
+                            spacing: 2px;
+                            if root.history.length == 0 : Text { text: Strings.no_history; color: Theme.dim; font-size: 12.5px; horizontal-alignment: Theme.rtl ? right : left; }
+                            for h in root.history : Rectangle {
+                                height: 40px;
+                                width: 100%;
+                                HorizontalLayout {
+                                    padding-left: 6px; padding-right: 6px;
+                                    spacing: 8px;
+                                    alignment: LayoutAlignment.space-between;
+                                    cross-axis-alignment: CrossAxisAlignment.center;
+                                    HorizontalLayout {
+                                        layout-order: Theme.rtl ? 1 : 0;
+                                        spacing: 6px;
+                                        cross-axis-alignment: CrossAxisAlignment.center;
+                                        Text { layout-order: Theme.rtl ? 1 : 0; text: h.title; color: Theme.text; font-size: 12.5px; font-weight: 600; }
+                                        Text { layout-order: Theme.rtl ? 0 : 1; text: h.subtitle; color: Theme.dim; font-size: 11.5px; }
+                                    }
+                                    Text { layout-order: Theme.rtl ? 0 : 1; text: h.when; color: h.ok ? Theme.dim : Theme.danger; font-size: 11px; }
+                                }
+                            }
+                            if root.history.length > 0 : HorizontalLayout {
+                                alignment: LayoutAlignment.end;
+                                AppButton { layout-order: Theme.rtl ? 0 : 0; label: Strings.clear_history; btn-width: 126px; btn-height: 32px; clicked => { root.clear-history(); } }
+                            }
+                        }
+                    }
+                }
+
+                // ---------------- Host ----------------
+                if root.current-view == 2 : VerticalLayout {
+                    spacing: 16px;
+                    if root.host-warning != "" : Rectangle {
+                        height: 56px;
+                        width: 100%;
+                        border-radius: 12px;
+                        background: Theme.warn_soft;
+                        HorizontalLayout {
+                            padding-left: 14px; padding-right: 14px;
+                            spacing: 10px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            Image { layout-order: Theme.rtl ? 1 : 0; source: Icons.warning; width: 20px; height: 20px; }
+                            Text { layout-order: Theme.rtl ? 0 : 1; text: root.host-warning; color: Theme.warn; font-size: 12.5px; wrap: word-wrap; vertical-alignment: center; }
+                        }
+                    }
+                    Card {
+                        title: Strings.remote_access;
+                        subtitle: root.hosting ? Strings.host_running_desc : Strings.host_stopped_desc;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: LayoutAlignment.space-between;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            HorizontalLayout {
+                                layout-order: Theme.rtl ? 1 : 0;
+                                spacing: 10px;
+                                cross-axis-alignment: CrossAxisAlignment.center;
+                                Rectangle { layout-order: Theme.rtl ? 2 : 0; width: 10px; height: 10px; border-radius: 5px; background: root.hosting ? Theme.success : Theme.dim; }
+                                Text { layout-order: Theme.rtl ? 1 : 1; text: root.hosting ? Strings.remote_access_on : Strings.remote_access_off; color: Theme.text; font-size: 15px; font-weight: 700; }
+                                Text { layout-order: Theme.rtl ? 0 : 2; text: root.local-address; color: Theme.dim; font-size: 12px; }
+                            }
+                            AppButton {
+                                layout-order: Theme.rtl ? 0 : 1;
+                                label: root.hosting ? Strings.stop_hosting : Strings.start_hosting;
+                                show-icon: true;
+                                icon: root.hosting ? Icons.w_power : Icons.power;
+                                primary: !root.hosting;
+                                danger: root.hosting;
+                                btn-width: 132px;
+                                clicked => { root.toggle-hosting(); }
+                            }
+                        }
+                    }
+                    Card {
+                        title: Strings.this_device;
+                        Hint { text: Strings.identity_pairing_desc; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            Text { layout-order: Theme.rtl ? 2 : 0; text: Strings.device_id + ":"; color: Theme.dim; font-size: 12px; }
+                            Text { layout-order: Theme.rtl ? 1 : 1; text: root.device-id; color: Theme.text; font-size: 12px; font-weight: 600; }
+                            AppButton { layout-order: Theme.rtl ? 0 : 2; label: Strings.copy; btn-width: 70px; btn-height: 28px; quiet: true; clicked => { root.copy-device-id(); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            Text { layout-order: Theme.rtl ? 2 : 0; text: Strings.password_status + ":"; color: Theme.dim; font-size: 12px; }
+                            Pill { layout-order: Theme.rtl ? 1 : 1; label: root.password-set ? Strings.password_set : Strings.password_not_set; tone: root.password-set ? Theme.success : Theme.warn; bg: root.password-set ? Theme.success_soft : Theme.warn_soft; }
+                            AppButton { layout-order: Theme.rtl ? 0 : 2; label: Strings.settings; btn-width: 90px; btn-height: 28px; quiet: true; clicked => { root.select-view(3); } }
+                        }
+                    }
+                    Card {
+                        title: Strings.active_sessions;
+                        VerticalLayout {
+                            spacing: 4px;
+                            if root.sessions.length == 0 : Text { text: Strings.no_active_sessions; color: Theme.dim; font-size: 12.5px; horizontal-alignment: Theme.rtl ? right : left; }
+                            for s in root.sessions : Rectangle {
+                                height: 48px;
+                                width: 100%;
+                                border-radius: 10px;
+                                background: Theme.surface2;
+                                HorizontalLayout {
+                                    padding-left: 12px; padding-right: 12px;
+                                    spacing: 8px;
+                                    alignment: LayoutAlignment.space-between;
+                                    cross-axis-alignment: CrossAxisAlignment.center;
+                                    VerticalLayout {
+                                        layout-order: Theme.rtl ? 1 : 0;
+                                        spacing: 0px;
+                                        Text { text: s.name; color: Theme.text; font-size: 13px; font-weight: 600; horizontal-alignment: Theme.rtl ? right : left; }
+                                        Text { text: s.address + "  ·  " + s.permissions; color: Theme.dim; font-size: 11.5px; horizontal-alignment: Theme.rtl ? right : left; }
+                                    }
+                                    Pill { layout-order: Theme.rtl ? 0 : 1; label: Strings.connected; tone: Theme.success; bg: Theme.success_soft; }
+                                }
+                            }
+                        }
+                    }
+                    Card {
+                        title: Strings.permissions_policy;
+                        subtitle: Strings.unattended_desc;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: LayoutAlignment.space-between;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.unattended; color: Theme.text; font-size: 13px; font-weight: 600; }
+                            ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.cfg_unattended; toggled(v) => { root.cfg_unattended = v; root.policy-toggle("unattended", v); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: LayoutAlignment.space-between;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.require_trusted; color: Theme.text; font-size: 13px; }
+                            ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.cfg_require_trusted; toggled(v) => { root.cfg_require_trusted = v; root.policy-toggle("require_trusted", v); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: LayoutAlignment.space-between;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.allow_pairing; color: Theme.text; font-size: 13px; }
+                            ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.cfg_allow_pairing; toggled(v) => { root.cfg_allow_pairing = v; root.policy-toggle("allow_pairing", v); } }
+                        }
+                        Divider {}
+                        HorizontalLayout {
+                            spacing: 24px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                SectionTitle { text: Strings.trusted_permissions; }
+                                for row in [
+                                    { key: "view", label: Strings.perm_view, on: root.tp_view },
+                                    { key: "mouse", label: Strings.perm_mouse, on: root.tp_mouse },
+                                    { key: "keyboard", label: Strings.perm_keyboard, on: root.tp_keyboard },
+                                    { key: "clipboard", label: Strings.perm_clipboard, on: root.tp_clipboard },
+                                    { key: "file_transfer", label: Strings.perm_file_transfer, on: root.tp_file },
+                                    { key: "display", label: Strings.perm_display, on: root.tp_display },
+                                    { key: "system", label: Strings.perm_system, on: root.tp_system },
+                                ] : HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: LayoutAlignment.space-between;
+                                    cross-axis-alignment: CrossAxisAlignment.center;
+                                    Text { layout-order: Theme.rtl ? 1 : 0; text: row.label; color: Theme.text; font-size: 12.5px; }
+                                    ToggleSwitch {
+                                        layout-order: Theme.rtl ? 0 : 1;
+                                        checked: row.on;
+                                        toggled(v) => {
+                                            if row.key == "view" { root.tp_view = v; }
+                                            if row.key == "mouse" { root.tp_mouse = v; }
+                                            if row.key == "keyboard" { root.tp_keyboard = v; }
+                                            if row.key == "clipboard" { root.tp_clipboard = v; }
+                                            if row.key == "file_transfer" { root.tp_file = v; }
+                                            if row.key == "display" { root.tp_display = v; }
+                                            if row.key == "system" { root.tp_system = v; }
+                                            root.policy-perm("trusted", row.key, v);
+                                        }
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 6px;
+                                SectionTitle { text: Strings.default_permissions; }
+                                for row in [
+                                    { key: "view", label: Strings.perm_view, on: root.dp_view },
+                                    { key: "mouse", label: Strings.perm_mouse, on: root.dp_mouse },
+                                    { key: "keyboard", label: Strings.perm_keyboard, on: root.dp_keyboard },
+                                    { key: "clipboard", label: Strings.perm_clipboard, on: root.dp_clipboard },
+                                    { key: "file_transfer", label: Strings.perm_file_transfer, on: root.dp_file },
+                                    { key: "display", label: Strings.perm_display, on: root.dp_display },
+                                    { key: "system", label: Strings.perm_system, on: root.dp_system },
+                                ] : HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: LayoutAlignment.space-between;
+                                    cross-axis-alignment: CrossAxisAlignment.center;
+                                    Text { layout-order: Theme.rtl ? 1 : 0; text: row.label; color: Theme.text; font-size: 12.5px; }
+                                    ToggleSwitch {
+                                        layout-order: Theme.rtl ? 0 : 1;
+                                        checked: row.on;
+                                        toggled(v) => {
+                                            if row.key == "view" { root.dp_view = v; }
+                                            if row.key == "mouse" { root.dp_mouse = v; }
+                                            if row.key == "keyboard" { root.dp_keyboard = v; }
+                                            if row.key == "clipboard" { root.dp_clipboard = v; }
+                                            if row.key == "file_transfer" { root.dp_file = v; }
+                                            if row.key == "display" { root.dp_display = v; }
+                                            if row.key == "system" { root.dp_system = v; }
+                                            root.policy-perm("default", row.key, v);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Card {
+                        title: Strings.security_events;
+                        VerticalLayout {
+                            spacing: 2px;
+                            if root.events.length == 0 : Text { text: Strings.no_events; color: Theme.dim; font-size: 12.5px; horizontal-alignment: Theme.rtl ? right : left; }
+                            for e in root.events : Rectangle {
+                                height: 36px;
+                                width: 100%;
+                                HorizontalLayout {
+                                    padding-left: 4px; padding-right: 4px;
+                                    spacing: 8px;
+                                    alignment: LayoutAlignment.start;
+                                    cross-axis-alignment: CrossAxisAlignment.center;
+                                    Rectangle { layout-order: Theme.rtl ? 3 : 0; width: 7px; height: 7px; border-radius: 4px; background: e.tone == 2 ? Theme.danger : (e.tone == 1 ? Theme.warn : Theme.success); }
+                                    Text { layout-order: Theme.rtl ? 2 : 1; text: e.time; color: Theme.dim; font-size: 11px; }
+                                    Text { layout-order: Theme.rtl ? 1 : 2; text: e.event; color: Theme.text; font-size: 12px; font-weight: 600; }
+                                    Text { layout-order: Theme.rtl ? 0 : 3; text: e.detail; color: Theme.dim; font-size: 11.5px; overflow: elide; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---------------- Settings ----------------
+                if root.current-view == 3 : VerticalLayout {
+                    spacing: 16px;
+                    Card {
+                        title: Strings.general;
+                        FieldLabel { text: Strings.device_name; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            TextField { layout-order: Theme.rtl ? 1 : 0; width: 340px; value: root.form-device-name; edited(v) => { root.form-device-name = v; } }
+                            AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.save; primary: true; btn-width: 90px; clicked => { root.rename-self(); } }
+                        }
+                        FieldLabel { text: Strings.language; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            AppButton { layout-order: Theme.rtl ? 1 : 0; label: Strings.english; btn-width: 110px; active: root.lang-code == "en"; clicked => { root.set-language("en"); } }
+                            AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.persian; btn-width: 110px; active: root.lang-code == "fa"; clicked => { root.set-language("fa"); } }
+                        }
+                        FieldLabel { text: Strings.appearance; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            AppButton { layout-order: Theme.rtl ? 2 : 0; label: Strings.dark; btn-width: 100px; active: root.theme-mode == "dark"; clicked => { root.set-theme("dark"); } }
+                            AppButton { layout-order: Theme.rtl ? 1 : 1; label: Strings.light; btn-width: 100px; active: root.theme-mode == "light"; clicked => { root.set-theme("light"); } }
+                            AppButton { layout-order: Theme.rtl ? 0 : 2; label: Strings.system_theme; btn-width: 110px; active: root.theme-mode == "system"; clicked => { root.set-theme("system"); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: LayoutAlignment.space-between;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.startup_desc; color: Theme.text; font-size: 13px; }
+                            ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.cfg_startup; toggled(v) => { root.cfg_startup = v; root.policy-toggle("startup", v); } }
+                        }
+                    }
+                    Card {
+                        title: Strings.network;
+                        FieldLabel { text: Strings.port; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            TextField { layout-order: Theme.rtl ? 1 : 0; width: 140px; value: root.form-port; edited(v) => { root.form-port = v; } }
+                            AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.apply; btn-width: 84px; clicked => { root.apply-port(); } }
+                        }
+                        Hint { text: Strings.port_desc; }
+                        Hint { text: Strings.diag_firewall_hint; }
+                    }
+                    Card {
+                        title: Strings.security;
+                        Hint { text: Strings.password_section_desc; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            Text { layout-order: Theme.rtl ? 2 : 0; text: Strings.password_status + ":"; color: Theme.dim; font-size: 12.5px; }
+                            Pill { layout-order: Theme.rtl ? 1 : 1; label: root.password-set ? Strings.password_set : Strings.password_not_set; tone: root.password-set ? Theme.success : Theme.warn; bg: root.password-set ? Theme.success_soft : Theme.warn_soft; }
+                            if root.password-set : AppButton { layout-order: Theme.rtl ? 0 : 2; label: Strings.clear_password; btn-width: 140px; btn-height: 32px; quiet: true; clicked => { root.clear-password(); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            TextField { layout-order: Theme.rtl ? 2 : 0; width: 240px; secret: true; value: root.form-new-password; placeholder: Strings.new_password; edited(v) => { root.form-new-password = v; } }
+                            TextField { layout-order: Theme.rtl ? 1 : 1; width: 240px; secret: true; value: root.form-confirm-password; placeholder: Strings.confirm_password; edited(v) => { root.form-confirm-password = v; } }
+                            AppButton { layout-order: Theme.rtl ? 0 : 2; label: Strings.set_password; primary: true; btn-width: 126px; clicked => { root.set-password(); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: LayoutAlignment.space-between;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            VerticalLayout {
+                                layout-order: Theme.rtl ? 1 : 0;
+                                spacing: 0px;
+                                Text { text: Strings.allow_pairing; color: Theme.text; font-size: 13px; font-weight: 600; horizontal-alignment: Theme.rtl ? right : left; }
+                                Text { text: Strings.identity_pairing_desc; color: Theme.dim; font-size: 11.5px; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                            }
+                            ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.cfg_allow_pairing; toggled(v) => { root.cfg_allow_pairing = v; root.policy-toggle("allow_pairing", v); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: LayoutAlignment.space-between;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            VerticalLayout {
+                                layout-order: Theme.rtl ? 1 : 0;
+                                spacing: 0px;
+                                Text { text: Strings.clipboard; color: Theme.text; font-size: 13px; font-weight: 600; horizontal-alignment: Theme.rtl ? right : left; }
+                                Text { text: Strings.clipboard_desc; color: Theme.dim; font-size: 11.5px; horizontal-alignment: Theme.rtl ? right : left; }
+                            }
+                            ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.cfg_clipboard; toggled(v) => { root.cfg_clipboard = v; root.policy-toggle("clipboard", v); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: LayoutAlignment.space-between;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            VerticalLayout {
+                                layout-order: Theme.rtl ? 1 : 0;
+                                spacing: 0px;
+                                Text { text: Strings.file_transfer; color: Theme.text; font-size: 13px; font-weight: 600; horizontal-alignment: Theme.rtl ? right : left; }
+                                Text { text: Strings.file_transfer_desc; color: Theme.dim; font-size: 11.5px; horizontal-alignment: Theme.rtl ? right : left; }
+                            }
+                            ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.cfg_file_transfer; toggled(v) => { root.cfg_file_transfer = v; root.policy-toggle("file_transfer", v); } }
+                        }
+                    }
+                    Card {
+                        title: Strings.file_transfer;
+                        FieldLabel { text: Strings.receive_folder; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            TextField { layout-order: Theme.rtl ? 1 : 0; width: 420px; value: root.form-receive-dir; edited(v) => { root.form-receive-dir = v; } }
+                            AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.save; btn-width: 84px; clicked => { root.save-path("receive"); } }
+                        }
+                        FieldLabel { text: Strings.share_folder; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            TextField { layout-order: Theme.rtl ? 1 : 0; width: 420px; value: root.form-share-dir; edited(v) => { root.form-share-dir = v; } }
+                            AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.save; btn-width: 84px; clicked => { root.save-path("share"); } }
+                        }
+                        FieldLabel { text: Strings.recording_folder; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            TextField { layout-order: Theme.rtl ? 1 : 0; width: 420px; value: root.form-record-dir; edited(v) => { root.form-record-dir = v; } }
+                            AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.save; btn-width: 84px; clicked => { root.save-path("record"); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: LayoutAlignment.space-between;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.recording_desc; color: Theme.text; font-size: 13px; }
+                            ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.cfg_recording; toggled(v) => { root.cfg_recording = v; root.policy-toggle("recording", v); } }
+                        }
+                    }
+                    Card {
+                        title: Strings.streaming;
+                        Hint { text: Strings.video_unavailable; }
+                        SliderRow { label: Strings.max_fps; value-text: "" + root.form-fps; value: root.form-fps; min: 5; max: 120; step: 5; changed(v) => { root.form-fps = v; root.save-stream("fps", v); } }
+                        SliderRow { label: Strings.jpeg_quality; value-text: "" + root.form-quality; value: root.form-quality; min: 20; max: 100; step: 5; changed(v) => { root.form-quality = v; root.save-stream("quality", v); } }
+                        FieldLabel { text: Strings.max_bitrate; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            TextField { layout-order: Theme.rtl ? 1 : 0; width: 180px; value: root.form-bitrate; edited(v) => { root.form-bitrate = v; } }
+                            AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.save; btn-width: 84px; clicked => { root.apply-bitrate(); } }
+                        }
+                    }
+                    Card {
+                        title: Strings.audio;
+                        Hint { text: Strings.audio_unavailable; }
+                    }
+                    Card {
+                        title: Strings.diagnostics;
+                        Hint { text: root.host-config-path; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            AppButton { layout-order: Theme.rtl ? 0 : 0; label: Strings.run_diagnostics; primary: true; btn-width: 140px; clicked => { root.select-view(4); root.run-diagnostics(); } }
+                        }
+                    }
+                    Card {
+                        title: Strings.about;
+                        Hint { text: Strings.about_desc; }
+                        Text { text: Strings.app_name + " " + root.version-text; color: Theme.dim; font-size: 12px; horizontal-alignment: Theme.rtl ? right : left; }
+                    }
+                }
+
+                // ---------------- Diagnostics ----------------
+                if root.current-view == 4 : VerticalLayout {
+                    spacing: 16px;
+                    Card {
+                        title: Strings.diagnostics;
+                        VerticalLayout {
+                            spacing: 2px;
+                            for d in root.diag : Rectangle {
+                                height: 42px;
+                                width: 100%;
+                                border-radius: 8px;
+                                background: Theme.surface2;
+                                HorizontalLayout {
+                                    padding-left: 12px; padding-right: 12px;
+                                    spacing: 8px;
+                                    alignment: LayoutAlignment.space-between;
+                                    cross-axis-alignment: CrossAxisAlignment.center;
+                                    Text { layout-order: Theme.rtl ? 1 : 0; text: d.label; color: Theme.dim; font-size: 12.5px; font-weight: 600; }
+                                    HorizontalLayout {
+                                        layout-order: Theme.rtl ? 0 : 1;
+                                        spacing: 8px;
+                                        cross-axis-alignment: CrossAxisAlignment.center;
+                                        Rectangle { layout-order: Theme.rtl ? 1 : 0; width: 8px; height: 8px; border-radius: 4px; background: d.ok == 1 ? Theme.success : (d.ok == -1 ? Theme.danger : Theme.dim); }
+                                        Text { layout-order: Theme.rtl ? 0 : 1; text: d.value; color: d.ok == -1 ? Theme.danger : Theme.text; font-size: 12.5px; }
+                                    }
+                                }
+                            }
+                            if root.diag.length == 0 : Text { text: Strings.run_diagnostics; color: Theme.dim; font-size: 12.5px; horizontal-alignment: Theme.rtl ? right : left; }
+                        }
+                    }
+                    Card {
+                        title: Strings.diag_firewall;
+                        Hint { text: Strings.diag_firewall_hint; }
+                        Hint { text: Strings.config_file + ": " + root.host-config-path; }
+                    }
+                }
+            }
+        }
+    }
+
+    // =====================================================================
+    // Remote desktop viewer (covers the whole window while connected)
+    // =====================================================================
+    if root.current-view == 5 : Rectangle {
+        x: 0px; y: 0px;
+        width: root.width;
+        height: root.height;
+        background: Theme.canvas;
+
+        // Viewer toolbar
+        Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width;
+            height: 58px;
+            background: Theme.surface;
+            Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border; }
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 12px;
+                spacing: 8px;
+                alignment: LayoutAlignment.space-between;
+                cross-axis-alignment: CrossAxisAlignment.center;
+                HorizontalLayout {
+                    layout-order: Theme.rtl ? 1 : 0;
+                    spacing: 8px;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    AppButton {
+                        layout-order: Theme.rtl ? 2 : 0;
+                        label: Strings.disconnect;
+                        danger: true;
+                        show-icon: true;
+                        icon: Icons.w_close;
+                        btn-width: 112px;
+                        btn-height: 36px;
+                        clicked => { root.viewer-disconnect(); }
+                    }
+                    Rectangle { layout-order: Theme.rtl ? 1 : 1; width: 8px; height: 8px; border-radius: 4px; background: root.viewer-state == 2 ? Theme.success : (root.viewer-state == 4 ? Theme.danger : Theme.warn); }
+                    VerticalLayout {
+                        layout-order: Theme.rtl ? 0 : 2;
+                        spacing: 0px;
+                        Text { text: root.viewer-peer-name; color: Theme.text; font-size: 13.5px; font-weight: 700; }
+                        Text { text: root.viewer-state-text + (root.viewer-res != "" ? "  ·  " + root.viewer-res : "") + "  ·  " + root.viewer-fps + " " + Strings.fps + "  ·  " + root.viewer-rtt + " ms"; color: Theme.dim; font-size: 11px; }
+                    }
+                }
+                HorizontalLayout {
+                    layout-order: Theme.rtl ? 0 : 1;
+                    spacing: 2px;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    AppButton { layout-order: Theme.rtl ? 8 : 0; label: root.viewer-fit ? Strings.viewer_fit : Strings.viewer_original; btn-width: 118px; btn-height: 34px; quiet: true; clicked => { root.viewer-set-fit(!root.viewer-fit); } }
+                    AppButton { layout-order: Theme.rtl ? 7 : 1; label: root.viewer-fullscreen ? Strings.exit_fullscreen : Strings.fullscreen; show-icon: true; icon: Icons.fullscreen; btn-width: 132px; btn-height: 34px; quiet: true; clicked => { root.viewer-toggle-fullscreen(); } }
+                    IconButton { layout-order: Theme.rtl ? 6 : 2; icon: Icons.clipboard; active: root.viewer-clipboard-on; enabled: root.viewer-clipboard-on; clicked => { root.viewer-toggle-clipboard(false); } }
+                    IconButton { layout-order: Theme.rtl ? 5 : 3; icon: Icons.chat; active: root.viewer-side-panel > 0 && root.viewer-tab == 1; clicked => { root.viewer-set-side(1); } }
+                    IconButton { layout-order: Theme.rtl ? 4 : 4; icon: Icons.folder; active: root.viewer-side-panel > 0 && root.viewer-tab == 2; clicked => { root.viewer-set-side(2); } }
+                    IconButton { layout-order: Theme.rtl ? 3 : 5; icon: Icons.info; active: root.viewer-side-panel > 0 && root.viewer-tab == 3; clicked => { root.viewer-set-side(3); } }
+                    IconButton { layout-order: Theme.rtl ? 2 : 6; icon: root.viewer-recording ? Icons.stop : Icons.record; active: root.viewer-recording; clicked => { root.viewer-record-toggle(); } }
+                    IconButton { layout-order: Theme.rtl ? 1 : 7; icon: Icons.lock; clicked => { root.viewer-lock(); } }
+                    if root.viewer-can-reconnect : AppButton { layout-order: Theme.rtl ? 0 : 8; label: Strings.reconnect; primary: true; btn-width: 104px; btn-height: 34px; clicked => { root.viewer-reconnect(); } }
+                }
+            }
+        }
+
+        // Canvas + side panel
+        Rectangle {
+            x: 0px; y: 58px;
+            width: parent.width;
+            height: parent.height - 58px;
+
+            // Remote screen area
+            Rectangle {
+                x: Theme.rtl ? (root.viewer-side-panel > 0 ? 344px : 0px) : 0px;
+                y: 0px;
+                width: parent.width - (root.viewer-side-panel > 0 ? 344px : 0px);
+                height: parent.height;
+                background: Theme.canvas;
+                clip: true;
+
+                gallery := Image {
+                    x: root.viewer-fit
+                        ? (root.viewer-source-width > 0 ? (parent.width - root.viewer-source-width * Math.min(parent.width / root.viewer-source-width, (parent.height - 16px) / Math.max(1, root.viewer-source-height))) / 2 : 0px)
+                        : (parent.width - root.viewer-source-width * 1px) / 2;
+                    y: root.viewer-fit
+                        ? (root.viewer-source-height > 0 ? (parent.height - root.viewer-source-height * Math.min(parent.width / root.viewer-source-width, (parent.height - 16px) / Math.max(1, root.viewer-source-height))) / 2 : 0px)
+                        : (parent.height - root.viewer-source-height * 1px) / 2;
+                    width: root.viewer-fit
+                        ? root.viewer-source-width * Math.min(parent.width / Math.max(1, root.viewer-source-width), (parent.height - 16px) / Math.max(1, root.viewer-source-height))
+                        : root.viewer-source-width * 1px;
+                    height: root.viewer-fit
+                        ? root.viewer-source-height * Math.min(parent.width / Math.max(1, root.viewer-source-width), (parent.height - 16px) / Math.max(1, root.viewer-source-height))
+                        : root.viewer-source-height * 1px;
+                    visible: root.viewer-has-image;
+                    source: root.viewer-image;
+                }
+
+                if root.viewer-state == 2 && root.viewer-has-image : TouchArea {
+                    x: gallery.x; y: gallery.y;
+                    width: max(1px, gallery.width); height: max(1px, gallery.height);
+                    mouse-cursor: none;
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down {
+                            canvas-focus.focus();
+                            if e.button == PointerEventButton.left { root.viewer-mouse-button(0, true); }
+                            if e.button == PointerEventButton.right { root.viewer-mouse-button(1, true); }
+                            if e.button == PointerEventButton.middle { root.viewer-mouse-button(2, true); }
+                        }
+                        if e.kind == PointerEventKind.up {
+                            if e.button == PointerEventButton.left { root.viewer-mouse-button(0, false); }
+                            if e.button == PointerEventButton.right { root.viewer-mouse-button(1, false); }
+                            if e.button == PointerEventButton.middle { root.viewer-mouse-button(2, false); }
+                        }
+                        if e.kind != PointerEventKind.up && e.kind != PointerEventKind.cancel {
+                            root.viewer-input-move(self.mouse-x / self.width, self.mouse-y / self.height);
+                        }
+                    }
+                    scroll-event(e) => {
+                        root.viewer-scroll(e.delta-x / 40px, e.delta-y / 40px);
+                        return accept;
+                    }
+                }
+
+                canvas-focus := FocusScope {
+                    x: 0px; y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    key-pressed(event) => {
+                        root.viewer-key(event.text, true, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+                        return accept;
+                    }
+                    key-released(event) => {
+                        root.viewer-key(event.text, false, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+                        return accept;
+                    }
+                }
+
+                // overlay for non-connected states
+                if root.viewer-state != 2 : Rectangle {
+                    x: 0px; y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    background: Theme.overlay;
+                    VerticalLayout {
+                        alignment: LayoutAlignment.center;
+                        spacing: 12px;
+                        padding: 24px;
+                        if root.viewer-state == 4 : Image { source: Icons.warning; width: 36px; height: 36px; }
+                        Text { text: root.viewer-state == 4 ? root.viewer-error : root.viewer-state-text; color: #ffffff; font-size: 15px; font-weight: 600; wrap: word-wrap; horizontal-alignment: center; }
+                        if root.viewer-state == 4 && root.viewer-can-reconnect : AppButton { label: Strings.retry; primary: true; btn-width: 130px; clicked => { root.viewer-reconnect(); } }
+                        if root.viewer-state == 4 : AppButton { label: Strings.disconnect; btn-width: 120px; clicked => { root.viewer-disconnect(); } }
+                    }
+                }
+                if root.viewer-state == 2 && !root.viewer-has-image : Rectangle {
+                    x: 0px; y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    background: transparent;
+                    Text { text: Strings.viewer_no_frame; color: Theme.dim; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; x: 0px; y: 0px; width: parent.width; height: parent.height; }
+                }
+
+                // recording indicator
+                if root.viewer-recording : Rectangle {
+                    x: Theme.rtl ? parent.width - 156px : 14px;
+                    y: 14px;
+                    width: 142px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: #b91c1cE6;
+                    HorizontalLayout {
+                        spacing: 7px;
+                        alignment: LayoutAlignment.center;
+                        cross-axis-alignment: CrossAxisAlignment.center;
+                        Rectangle { layout-order: Theme.rtl ? 1 : 0; width: 8px; height: 8px; border-radius: 4px; background: #ffffff; }
+                        Text { layout-order: Theme.rtl ? 0 : 1; text: Strings.recording; color: #ffffff; font-size: 11.5px; font-weight: 700; }
+                    }
+                }
+                if root.viewer-fullscreen : Rectangle {
+                    x: 0px; y: parent.height - 34px;
+                    width: 100%; height: 34px;
+                    background: #00000060;
+                    Text { text: Strings.fullscreen_hint; color: #ffffff; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; x: 0px; y: 0px; width: parent.width; height: parent.height; }
+                }
+            }
+
+            // Side panel
+            if root.viewer-side-panel > 0 : Rectangle {
+                x: Theme.rtl ? 0px : parent.width - 344px;
+                y: 0px;
+                width: 344px;
+                height: parent.height;
+                background: Theme.surface;
+                Rectangle { x: Theme.rtl ? parent.width - 1px : 0px; y: 0px; width: 1px; height: 100%; background: Theme.border; }
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: LayoutAlignment.start;
+                        cross-axis-alignment: CrossAxisAlignment.center;
+                        AppButton { layout-order: Theme.rtl ? 4 : 0; label: Strings.chat; btn-width: 88px; btn-height: 32px; active: root.viewer-tab == 1; clicked => { root.viewer-tab = 1; root.viewer-side-panel = 1; } }
+                        AppButton { layout-order: Theme.rtl ? 3 : 1; label: Strings.files; btn-width: 80px; btn-height: 32px; active: root.viewer-tab == 2; clicked => { root.viewer-tab = 2; root.viewer-side-panel = 2; } }
+                        AppButton { layout-order: Theme.rtl ? 2 : 2; label: Strings.session_info; btn-width: 96px; btn-height: 32px; active: root.viewer-tab == 3; clicked => { root.viewer-tab = 3; root.viewer-side-panel = 3; } }
+                        Rectangle { layout-order: Theme.rtl ? 1 : 3; horizontal-stretch: 1; }
+                        IconButton { layout-order: Theme.rtl ? 0 : 4; icon: Icons.close; size: 32px; clicked => { root.viewer-set-side(0); } }
+                    }
+                    Divider {}
+
+                    if root.viewer-tab == 1 : VerticalLayout {
+                        spacing: 8px;
+                        vertical-stretch: 1;
+                        ScrollView {
+                            vertical-stretch: 1;
+                            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                            VerticalLayout {
+                                spacing: 8px;
+                                padding: 4px;
+                                if root.chat.length == 0 : Text { text: Strings.no_messages; color: Theme.dim; font-size: 12.5px; horizontal-alignment: center; }
+                                for m in root.chat : Rectangle {
+                                    width: self.preferred-width;
+                                    height: self.preferred-height;
+                                    border-radius: 10px;
+                                    background: m.mine ? Theme.accent : Theme.surface2;
+                                    x: m.mine ? (Theme.rtl ? 0px : 250px) : 0px;
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 2px;
+                                        Text { text: m.who; color: m.mine ? #dbe2ff : Theme.dim; font-size: 10.5px; font-weight: 600; horizontal-alignment: Theme.rtl ? right : left; }
+                                        Text { text: m.text; color: m.mine ? #ffffff : Theme.text; font-size: 12.5px; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            TextField { layout-order: Theme.rtl ? 1 : 0; horizontal-stretch: 1; width: 220px; value: root.viewer-chat-draft; placeholder: Strings.message_placeholder; edited(v) => { root.viewer-chat-draft = v; } submitted(v) => { root.viewer-chat-draft = v; root.viewer-send-chat(); } }
+                            AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.send; primary: true; btn-width: 72px; clicked => { root.viewer-send-chat(); } }
+                        }
+                    }
+
+                    if root.viewer-tab == 2 : VerticalLayout {
+                        spacing: 10px;
+                        SectionTitle { text: Strings.upload_file; }
+                        FieldLabel { text: Strings.local_file_path; }
+                        TextField { value: root.viewer-file-path; placeholder: Strings.local_file_path; edited(v) => { root.viewer-file-path = v; } }
+                        AppButton { label: Strings.send_file; show-icon: true; icon: Icons.w_upload; primary: true; btn-width: 130px; clicked => { root.viewer-send-file(); } }
+                        if root.viewer-progress-text != "" : VerticalLayout {
+                            spacing: 4px;
+                            Text { text: root.viewer-progress-text; color: Theme.dim; font-size: 11.5px; horizontal-alignment: Theme.rtl ? right : left; }
+                            ProgressBar { progress: root.viewer-progress; }
+                        }
+                        Divider {}
+                        FieldLabel { text: Strings.download_to; }
+                        TextField { value: root.viewer-download-dir; placeholder: Strings.download_to; edited(v) => { root.viewer-download-dir = v; } }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: LayoutAlignment.space-between;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            SectionTitle { layout-order: Theme.rtl ? 1 : 0; text: Strings.remote_files; }
+                            AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.refresh_files; btn-width: 124px; btn-height: 30px; quiet: true; clicked => { root.viewer-list-files(); } }
+                        }
+                        Hint { text: Strings.share_folder_hint; }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                            VerticalLayout {
+                                spacing: 2px;
+                                if root.remote-files.length == 0 : Text { text: Strings.no_remote_files; color: Theme.dim; font-size: 12px; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                                for f in root.remote-files : HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: LayoutAlignment.space-between;
+                                    cross-axis-alignment: CrossAxisAlignment.center;
+                                    Text { layout-order: Theme.rtl ? 1 : 0; text: f.name; color: Theme.text; font-size: 12.5px; overflow: elide; horizontal-alignment: Theme.rtl ? right : left; }
+                                    HorizontalLayout {
+                                        layout-order: Theme.rtl ? 0 : 1;
+                                        spacing: 6px;
+                                        cross-axis-alignment: CrossAxisAlignment.center;
+                                        Text { layout-order: Theme.rtl ? 1 : 0; text: f.size; color: Theme.dim; font-size: 11px; }
+                                        AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.download; btn-width: 86px; btn-height: 28px; clicked => { root.viewer-download(f.name); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.viewer-tab == 3 : ScrollView {
+                        vertical-stretch: 1;
+                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                        content-width: self.width;
+                        VerticalLayout {
+                            width: parent.width;
+                            spacing: 8px;
+                            SectionTitle { text: Strings.session_info; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: CrossAxisAlignment.center;
+                                Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.device_id + ":"; color: Theme.dim; font-size: 12px; }
+                                Text { layout-order: Theme.rtl ? 0 : 1; horizontal-stretch: 1; text: root.viewer-peer-id; color: Theme.text; font-size: 11.5px; font-weight: 600; overflow: elide; horizontal-alignment: Theme.rtl ? right : left; }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: CrossAxisAlignment.center;
+                                Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.codec + ":"; color: Theme.dim; font-size: 12px; }
+                                Text { layout-order: Theme.rtl ? 0 : 1; horizontal-stretch: 1; text: root.viewer-codec; color: Theme.text; font-size: 12px; font-weight: 600; overflow: elide; horizontal-alignment: Theme.rtl ? right : left; }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: CrossAxisAlignment.center;
+                                Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.session_id + ":"; color: Theme.dim; font-size: 12px; }
+                                Text { layout-order: Theme.rtl ? 0 : 1; horizontal-stretch: 1; text: root.viewer-session-id; color: Theme.text; font-size: 11px; overflow: elide; horizontal-alignment: Theme.rtl ? right : left; }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: CrossAxisAlignment.center;
+                                Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.permissions_granted + ":"; color: Theme.dim; font-size: 12px; }
+                                Text { layout-order: Theme.rtl ? 0 : 1; horizontal-stretch: 1; text: root.viewer-perms; color: Theme.text; font-size: 12px; font-weight: 600; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                            }
+                            Divider {}
+                            SectionTitle { text: Strings.monitors; }
+                            for m in root.monitors : AppButton {
+                                label: m.label;
+                                btn-width: 292px;
+                                btn-height: 34px;
+                                active: m.label == root.viewer-monitor-name;
+                                clicked => { root.viewer-select-monitor(m.id); }
+                            }
+                            Divider {}
+                            SectionTitle { text: Strings.quality_title; }
+                            SliderRow { label: Strings.frame_rate; value-text: "" + root.viewer-fps-setting; value: root.viewer-fps-setting; min: 5; max: 120; step: 5; changed(v) => { root.viewer-fps-setting = v; root.viewer-quality("fps", v); } }
+                            SliderRow { label: Strings.image_quality; value-text: "" + root.viewer-quality-setting; value: root.viewer-quality-setting; min: 20; max: 100; step: 5; changed(v) => { root.viewer-quality-setting = v; root.viewer-quality("quality", v); } }
+                            FieldLabel { text: Strings.bitrate_limit; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: CrossAxisAlignment.center;
+                                TextField { layout-order: Theme.rtl ? 1 : 0; width: 150px; value: root.viewer-bitrate-setting; edited(v) => { root.viewer-bitrate-setting = v; } }
+                                AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.apply; btn-width: 74px; clicked => { root.viewer-apply-bitrate(); } }
+                            }
+                            Divider {}
+                            SectionTitle { text: Strings.clipboard; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: CrossAxisAlignment.center;
+                                AppButton { layout-order: Theme.rtl ? 1 : 0; label: Strings.download; btn-width: 120px; btn-height: 32px; clicked => { root.viewer-clipboard-get(); } }
+                                AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.upload; btn-width: 120px; btn-height: 32px; clicked => { root.viewer-clipboard-send(); } }
+                            }
+                            Hint { text: Strings.clipboard_desc; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =====================================================================
+    // Connect dialog
+    // =====================================================================
+    if root.connect-visible : Rectangle {
+        x: 0px; y: 0px;
+        width: root.width;
+        height: root.height;
+        background: #00000088;
+        Rectangle {
+            width: 540px;
+            height: self.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: max(20px, (parent.height - self.height) / 2);
+            background: Theme.surface;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Theme.border;
+            VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+                Text { text: root.connect-pair-mode ? Strings.dialog_pair_title : Strings.dialog_connect_title; color: Theme.text; font-size: 17px; font-weight: 700; horizontal-alignment: Theme.rtl ? right : left; }
+                if root.connect-target-name != "" : Text { text: root.connect-target-name + "  ·  " + root.connect-address; color: Theme.accent_text; font-size: 12.5px; font-weight: 600; horizontal-alignment: Theme.rtl ? right : left; }
+                if root.connect-target-name == "" : VerticalLayout {
+                    spacing: 5px;
+                    FieldLabel { text: Strings.address; }
+                    TextField { value: root.connect-address; placeholder: Strings.address_placeholder; edited(v) => { root.connect-address = v; } submitted(v) => { root.connect-address = v; root.submit-connect(); } }
+                }
+                if root.connect-device-id != "" : Text { text: Strings.device_id + ": " + root.connect-device-id; color: Theme.dim; font-size: 11px; horizontal-alignment: Theme.rtl ? right : left; }
+                FieldLabel { text: Strings.auth_mode; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    AppButton { layout-order: Theme.rtl ? 2 : 0; label: Strings.auth_approval; btn-width: 148px; active: root.connect-auth == 0; clicked => { root.connect-auth = 0; root.set-connect-auth(0); } }
+                    AppButton { layout-order: Theme.rtl ? 1 : 1; label: Strings.auth_password; btn-width: 152px; active: root.connect-auth == 1; clicked => { root.connect-auth = 1; root.set-connect-auth(1); } }
+                    AppButton { layout-order: Theme.rtl ? 0 : 2; label: Strings.auth_pair; btn-width: 128px; active: root.connect-auth == 2; clicked => { root.connect-auth = 2; root.set-connect-auth(2); } }
+                }
+                if root.connect-auth == 1 : VerticalLayout {
+                    spacing: 5px;
+                    FieldLabel { text: Strings.password; }
+                    TextField { secret: true; value: root.connect-password; placeholder: Strings.password; edited(v) => { root.connect-password = v; } submitted(v) => { root.connect-password = v; root.submit-connect(); } }
+                }
+                if root.connect-auth == 2 : VerticalLayout {
+                    spacing: 5px;
+                    FieldLabel { text: Strings.pairing_code_field; }
+                    TextField { value: root.connect-code; placeholder: Strings.pairing_code_field; edited(v) => { root.connect-code = v; } submitted(v) => { root.connect-code = v; root.submit-connect(); } }
+                    Hint { text: Strings.pairing_code_hint; }
+                }
+                FieldLabel { text: Strings.permissions; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.space-between;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.view_only; color: Theme.text; font-size: 12.5px; }
+                    ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.connect-view-only; toggled(v) => { root.connect-view-only = v; } }
+                }
+                if !root.connect-view-only : HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.space-between;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.perm_mouse + " + " + Strings.perm_keyboard; color: Theme.text; font-size: 12.5px; }
+                    ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.req-control; toggled(v) => { root.req-control = v; } }
+                }
+                if !root.connect-view-only : HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.space-between;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.perm_clipboard; color: Theme.text; font-size: 12.5px; }
+                    ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.req-clipboard; toggled(v) => { root.req-clipboard = v; } }
+                }
+                if !root.connect-view-only : HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.space-between;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.perm_file_transfer; color: Theme.text; font-size: 12.5px; }
+                    ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.req-files; toggled(v) => { root.req-files = v; } }
+                }
+                if !root.connect-view-only : HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.space-between;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.perm_system; color: Theme.text; font-size: 12.5px; }
+                    ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.req-system; toggled(v) => { root.req-system = v; } }
+                }
+                if root.connect-error != "" : Rectangle {
+                    height: self.preferred-height;
+                    width: 100%;
+                    border-radius: 9px;
+                    background: Theme.danger_soft;
+                    VerticalLayout {
+                        padding: 10px;
+                        Text { text: root.connect-error; color: Theme.danger; font-size: 12.5px; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.end;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    AppButton { layout-order: Theme.rtl ? 1 : 0; label: Strings.cancel; btn-width: 96px; enabled: !root.connect-busy; clicked => { root.close-connect(); } }
+                    AppButton {
+                        layout-order: Theme.rtl ? 0 : 1;
+                        label: root.connect-busy ? root.connect-busy-text : (root.connect-auth == 2 ? Strings.pair : Strings.connect);
+                        primary: true;
+                        btn-width: 138px;
+                        enabled: !root.connect-busy;
+                        clicked => { root.submit-connect(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // =====================================================================
+    // Incoming connection approval dialog
+    // =====================================================================
+    if root.approval-visible : Rectangle {
+        x: 0px; y: 0px;
+        width: root.width;
+        height: root.height;
+        background: #00000088;
+        Rectangle {
+            width: 500px;
+            height: self.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: max(20px, (parent.height - self.height) / 2);
+            background: Theme.surface;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Theme.border;
+            VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Rectangle { layout-order: Theme.rtl ? 1 : 0; width: 40px; height: 40px; border-radius: 12px; background: Theme.warn_soft; Image { source: Icons.warning; width: 20px; height: 20px; x: 10px; y: 10px; } }
+                    Text { layout-order: Theme.rtl ? 0 : 1; text: Strings.incoming_request; color: Theme.text; font-size: 17px; font-weight: 700; }
+                }
+                Text { text: root.approval-name; color: Theme.text; font-size: 15px; font-weight: 700; horizontal-alignment: Theme.rtl ? right : left; }
+                Text { text: root.approval-addr + "  ·  " + root.approval-id; color: Theme.dim; font-size: 11.5px; horizontal-alignment: Theme.rtl ? right : left; }
+                Text { text: root.approval-message; color: Theme.text; font-size: 12.5px; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.requested_permissions + ":"; color: Theme.dim; font-size: 12px; }
+                    Text { layout-order: Theme.rtl ? 0 : 1; text: root.approval-perms; color: Theme.accent_text; font-size: 12.5px; font-weight: 600; wrap: word-wrap; }
+                }
+                if root.approval-code != "" : Rectangle {
+                    width: 100%;
+                    height: self.preferred-height;
+                    border-radius: 12px;
+                    background: Theme.accent_soft;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 4px;
+                        Text { text: Strings.pairing_code; color: Theme.accent_text; font-size: 11.5px; font-weight: 700; horizontal-alignment: center; }
+                        Text { text: root.approval-code; color: Theme.text; font-size: 32px; font-weight: 800; horizontal-alignment: center; }
+                        Text { text: Strings.pairing_code_hint; color: Theme.dim; font-size: 11.5px; wrap: word-wrap; horizontal-alignment: center; }
+                    }
+                }
+                Hint { text: Strings.incoming_hint; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.end;
+                    AppButton { layout-order: Theme.rtl ? 1 : 0; label: Strings.reject; danger: true; btn-width: 110px; clicked => { root.approval-response(false); } }
+                    AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.approve; primary: true; show-icon: true; icon: Icons.w_check; btn-width: 124px; clicked => { root.approval-response(true); } }
+                }
+            }
+        }
+    }
+
+    // =====================================================================
+    // Rename dialog
+    // =====================================================================
+    if root.rename-visible : Rectangle {
+        x: 0px; y: 0px;
+        width: root.width;
+        height: root.height;
+        background: #00000088;
+        Rectangle {
+            width: 420px;
+            height: self.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: max(20px, (parent.height - self.height) / 2);
+            background: Theme.surface;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Theme.border;
+            VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+                Text { text: Strings.rename; color: Theme.text; font-size: 17px; font-weight: 700; horizontal-alignment: Theme.rtl ? right : left; }
+                TextField { value: root.rename-value; placeholder: Strings.device_name; edited(v) => { root.rename-value = v; } submitted(v) => { root.rename-value = v; root.submit-rename(); } }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.end;
+                    AppButton { layout-order: Theme.rtl ? 1 : 0; label: Strings.cancel; btn-width: 96px; clicked => { root.close-rename(); } }
+                    AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.save; primary: true; btn-width: 96px; clicked => { root.submit-rename(); } }
+                }
+            }
+        }
+    }
+
+    // =====================================================================
+    // Trusted-device permissions dialog
+    // =====================================================================
+    if root.perm-visible : Rectangle {
+        x: 0px; y: 0px;
+        width: root.width;
+        height: root.height;
+        background: #00000088;
+        Rectangle {
+            width: 420px;
+            height: self.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: max(20px, (parent.height - self.height) / 2);
+            background: Theme.surface;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Theme.border;
+            VerticalLayout {
+                padding: 22px;
+                spacing: 10px;
+                Text { text: Strings.device_permissions; color: Theme.text; font-size: 17px; font-weight: 700; horizontal-alignment: Theme.rtl ? right : left; }
+                Text { text: root.perm-device-name; color: Theme.accent_text; font-size: 13px; font-weight: 600; horizontal-alignment: Theme.rtl ? right : left; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.space-between;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.perm_mouse + " + " + Strings.perm_keyboard; color: Theme.text; font-size: 13px; }
+                    ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.pm-control; toggled(v) => { root.pm-control = v; } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.space-between;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.perm_clipboard; color: Theme.text; font-size: 13px; }
+                    ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.pm-clipboard; toggled(v) => { root.pm-clipboard = v; } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.space-between;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.perm_file_transfer; color: Theme.text; font-size: 13px; }
+                    ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.pm-files; toggled(v) => { root.pm-files = v; } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.space-between;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.perm_display; color: Theme.text; font-size: 13px; }
+                    ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.pm-display; toggled(v) => { root.pm-display = v; } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.space-between;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { layout-order: Theme.rtl ? 1 : 0; text: Strings.perm_system; color: Theme.text; font-size: 13px; }
+                    ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.pm-system; toggled(v) => { root.pm-system = v; } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: LayoutAlignment.end;
+                    AppButton { layout-order: Theme.rtl ? 1 : 0; label: Strings.cancel; btn-width: 96px; clicked => { root.close-perms(); } }
+                    AppButton { layout-order: Theme.rtl ? 0 : 1; label: Strings.save; primary: true; btn-width: 96px; clicked => { root.submit-perms(); } }
+                }
+            }
+        }
+    }
+
+    // =====================================================================
+    // Toast
+    // =====================================================================
+    if root.toast-visible : Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.height - 64px;
+        width: self.preferred-width;
+        height: 40px;
+        border-radius: 20px;
+        background: root.toast-error ? #b91c1cF2 : (Theme.dark ? #1f2b48F2 : #0f1b33F2);
+        HorizontalLayout {
+            padding-left: 18px; padding-right: 18px;
+            spacing: 8px;
+            alignment: LayoutAlignment.center;
+            cross-axis-alignment: CrossAxisAlignment.center;
+            Image { layout-order: Theme.rtl ? 1 : 0; source: root.toast-error ? Icons.w_close : Icons.w_check; width: 16px; height: 16px; }
+            Text { layout-order: Theme.rtl ? 0 : 1; text: root.toast-text; color: #ffffff; font-size: 12.5px; font-weight: 600; }
+        }
+    }
+}
+
+// =========================================================================
+// System tray
+// =========================================================================
+export component AppTray inherits SystemTrayIcon {
+    in property <bool> hosting: false;
+    in property <string> tooltip-text: "";
+    in property <int> sessions: 0;
+    callback open-window();
+    callback toggle-hosting();
+    callback open-settings();
+    callback quit-app();
+
+    icon: Icons.tray;
+    tooltip: root.tooltip-text;
+    title: Strings.app_name;
+    clicked => { root.open-window(); }
+
+    Menu {
+        MenuItem { title: Strings.tray_open; activated => { root.open-window(); } }
+        MenuItem { title: root.hosting ? Strings.stop_hosting : Strings.start_hosting; activated => { root.toggle-hosting(); } }
+        MenuItem { title: Strings.tray_settings; activated => { root.open-settings(); } }
+        MenuSeparator {}
+        MenuItem { title: Strings.quit; activated => { root.quit-app(); } }
+    }
+}

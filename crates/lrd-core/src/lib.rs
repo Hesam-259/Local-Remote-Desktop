@@ -9,6 +9,7 @@ pub mod files;
 pub mod host;
 pub mod i18n;
 pub mod log;
+pub mod reconnect;
 pub mod secrets;
 pub mod textmap;
 

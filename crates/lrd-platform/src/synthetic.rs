@@ -124,6 +124,10 @@ impl Input for InputRecorder {
         self.push(format!("key {k} {pressed}"));
         Ok(())
     }
+    fn text(&mut self, text: &str) -> Result<(), PlatformError> {
+        self.push(format!("text {text}"));
+        Ok(())
+    }
     fn release_all(&mut self) -> Result<(), PlatformError> {
         let keys: Vec<String> = self.held_keys.drain().collect();
         let buttons: Vec<String> = self.held_buttons.drain().collect();

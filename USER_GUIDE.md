@@ -1,177 +1,154 @@
-# User guide (0.1.0, CLI)
+# User guide
 
-## Roles
+Local Remote Desktop (LRD) 0.2.0 has one graphical application, `lrd-desktop`, with a
+sidebar for **Dashboard**, **Devices**, **Host**, **Settings**, **Diagnostics** and the
+active **Session** viewer. English and Persian (RTL) are supported.
 
-- **Host (controlled) computer** — runs `lrdd`, shares its screen and accepts
-  input.
-- **Controller computer** — runs `lrd` subcommands, sees the remote desktop
-  frames and sends input.
+## Dashboard
 
-Both binaries can run on the same machine; there are no accounts.
+![Dashboard, dark theme](docs/screenshots/01-dashboard-dark-en.jpg)
 
-## 1. Start the host agent
+- Shows the product logo and name, whether this computer is hosting, and quick actions.
+- Lists discovered computers, trusted devices, favorites and recent connections.
+- **Connect** opens the manual connection dialog (IP address or host name, optional
+  port, authentication method).
+- Shows meaningful status/error messages in the banner area and a diagnostics summary.
 
-```bash
-lrdd
+## Devices
+
+![Devices](docs/screenshots/02-devices-dark-en.jpg)
+
+- **Discovered** lists LAN hosts announced by UDP discovery. Click refresh to scan again.
+- **Trusted** lists devices you paired with or approved as trusted. You can rename,
+  set permissions, revoke trust, or block a device.
+- **Favorites** and **Recent** lists are persisted in the configuration.
+- Blocking a device rejects future connections and terminates its active session
+  within about 0.6 s with "blocked by host".
+
+## Connecting
+
+![Connect dialog](docs/screenshots/06-connect-dialog-dark-en.jpg)
+
+1. Pick a discovered device or enter an IP/host name (default port 47821).
+2. Select one authentication method:
+   - **Ask host** — the host user approves the request in a dialog.
+   - **Password** — uses the host password (Argon2id-verified, rate-limited).
+   - **Pairing code** — enter the 6-digit code shown on the host; on success the host
+     can trust this device.
+   - **Trusted device** — used automatically when the device is already trusted.
+3. Choose the requested permissions (view only, control, clipboard, files, audio,
+   recording, system). The host caps permissions according to policy.
+4. The connection shows progress and can be cancelled. On success the **Session** view
+   opens. If the connection drops (not a deliberate disconnect and not an auth failure),
+   the GUI retries with bounded backoff (1, 2, 4, 8, 16 s; maximum 5 attempts) and shows
+   the status.
+
+On the host, an approval dialog shows the device name, ID prefix, address and requested
+permissions. **Approve** or **Reject** sends the decision back to the controller. The
+dialog is never auto-approved unless the user configured a password, pairing, trusted
+device or unattended policy.
+
+## Host
+
+![Host](docs/screenshots/03-host-dark-en.jpg)
+
+- **Enable remote access** starts or stops hosting in this process; the tray offers the
+  same toggle.
+- Shows device identity, device name, port, pairing code (derived from the two device
+  IDs) and current active sessions.
+- **Permissions** lets you review the default permissions for new, trusted and
+  unattended connections.
+- **Trusted devices** can be renamed, have permissions changed, be revoked or blocked.
+- **Unattended access** requires a configured password; it can additionally require a
+  trusted device. It is off by default.
+- **Security events** shows the recent audit log (logins, approvals, rejections,
+  blocks, file transfers). Passwords, keys and file contents are never logged.
+- Privacy/display options let you pause input or limit capture where supported.
+
+See [docs/HOST_GUIDE.md](docs/HOST_GUIDE.md) for setup recommendations.
+
+## Session viewer
+
+![Viewer](docs/screenshots/12-viewer-dark-en.jpg)
+
+The Session view opens when a connection succeeds. It includes:
+
+- **Live screen** with aspect-preserving scaling; **Fit to window** and **Original
+  resolution** modes.
+- **Mouse and keyboard forwarding** when the host granted control permission. Input is
+  relative to the remote screen; mouse buttons, wheel, modifier keys and text work.
+- **Toolbar**: fullscreen toggle, scaling, monitor selection (enumerated from the host),
+  quality and frame-rate controls, clipboard sync buttons, file transfer, chat,
+  recording, session info, reconnect and disconnect.
+- **Clipboard**: sends the local clipboard to the host and fetches the remote clipboard.
+- **Files**: pick a local file to upload, or type/select a remote file and choose a
+  local destination folder to download. Progress is shown; transfers can be cancelled.
+- **Chat**: send and receive text messages with the host user.
+- **Recording**: start/stop recording of received frames to an `.mjpeg` file.
+- **Session info** shows FPS, bitrate, RTT, dropped frames, resolution and the codec
+  (MJPEG).
+- **Reconnect** triggers a new connection attempt; **Disconnect** ends the session
+  deliberately and never auto-reconnects.
+
+Use the toolbar fullscreen button to enter or leave fullscreen. There are no global
+keyboard shortcuts in 0.2.0 (the hotkey/notification settings described in the design
+brief are not implemented). The session tab is scrollable for small windows.
+
+### Limits in the viewer
+
+- **Audio controls are not present as working features** because audio streaming is
+  not implemented in 0.2.0. The protocol permission exists but no audio is sent.
+- Monitor selection and remote resolution changes use the host's platform backend;
+  resolution change is only performed where the backend supports it and the controller
+  has permission.
+- MJPEG is the only video codec. H.264/HEVC/AV1 are not implemented.
+
+## Settings
+
+![Settings](docs/screenshots/04-settings-dark-en.jpg)
+
+All settings persist immediately to `config.json` in the configuration directory:
+
+- **General**: device name, language (English / فارسی), theme (dark / light / system),
+  start with system (writes an XDG autostart entry on Linux, HKCU Run key on Windows).
+- **Network**: listening port (default 47821) and local network information.
+- **Security**: set or clear the host password (stored as Argon2id hash), permissions
+  policy for new/trusted/unattended peers, unattended access and trusted-device
+  requirement, pairing on/off, clipboard and file-transfer toggles.
+- **Files**: receive folder, shared folder allowed for download, recording folder, and
+  the recording toggle.
+- **Streaming**: max FPS, JPEG quality and max bitrate (MJPEG).
+- **Audio**: shows that audio streaming is not available in 0.2.0.
+- **Diagnostics**: button to run diagnostics and open the Diagnostics page.
+- **About**: application name and version.
+- **Hotkeys, notifications and log-management UI** from the design brief are not
+  implemented in 0.2.0; the security log rotation is fixed in the core.
+
+Persian (فارسی) switches the whole interface to right-to-left layout: sidebar, cards,
+dialogs, forms and navigation mirror correctly, and numbers/IDs remain readable.
+
+![Persian dashboard](docs/screenshots/07-dashboard-dark-fa.jpg)
+
+## System tray
+
+When a tray is available, closing the window hides it to the tray. The tray menu has
+**Open**, **Start/Stop hosting**, current connection status, **Settings** and **Quit**.
+If no tray is available (or `--no-tray` is passed), the application logs a message and
+keeps running without a tray icon.
+
+## Diagnostics
+
+![Diagnostics](docs/screenshots/05-diagnostics-dark-en.jpg)
+
+Shows OS, display server and backend availability, identity, config directory, security
+log path, and the current host/controller state. Use **Copy** to copy the report for
+troubleshooting. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+## CLI (optional)
+
+```sh
+lrd status
+lrd discover --timeout 3
+lrd connect 192.168.1.20 --approval        # or --password, --pair CODE
+lrdd run                                   # headless host agent, config from ~/.config/lrd
 ```
-
-The agent prints its device name, device ID, listen address and LAN IP, runs
-discovery, and prompts in the terminal when a device asks to connect:
-
-```
-=== Incoming connection request ===
-Laptop wants to connect and asks for view, mouse, keyboard access
-  device: Laptop (a1b2c3…)
-  from: 192.168.1.30:52144
-  requested permissions: view, mouse, keyboard, clipboard, file_transfer, display, system
-Approve [y/N]:
-```
-
-Answer `y` to allow or anything else to reject. Requests that need approval are
-rejected when the agent is started with `--deny-all`, when stdin is not a
-terminal and `/dev/tty` is unavailable, and always when the device is blocked.
-
-### Host configuration in 0.1.0
-
-There is no settings screen yet. Edit `~/.config/lrd/config.json` (or
-`%APPDATA%\LRD\config.json`) and restart `lrdd`. Important fields:
-
-- `device_name`, `language` (`en`/`fa`), `theme` (stored for the future UI)
-- `max_fps`, `max_bitrate_kbps`, `jpeg_quality`, `quality_preset`
-- `default_permissions`: permissions a newly approved or password session may
-  get (comma features are bits, see `lrd-proto`)
-- `trusted_permissions`: permissions granted to trusted devices
-- `unattended`, `unattended_require_trusted`
-- `allow_pairing`, `clipboard_sync`, `file_transfer_enabled`
-- `receive_dir`, `recording_dir` (paths)
-
-`config.json` is written atomically; if it is corrupt it is moved to
-`config.json.corrupt` and defaults are used.
-
-## 2. Discover devices
-
-```bash
-lrd discover            # 3 second scan of the local network
-lrd discover --json
-```
-
-Each result shows name, short device ID, address and whether unattended access
-is enabled. Discovery uses signed UDP packets; a device cannot impersonate
-another device ID.
-
-## 3. Connect
-
-```bash
-lrd connect 192.168.1.20 --auth approval
-lrd connect 192.168.1.20 --auth password     # LRD_PASSWORD or prompt
-lrd connect 192.168.1.20 --auth pair         # enter the code shown on the host
-```
-
-Useful options:
-
-- `--permissions view,mouse,keyboard,clipboard,file_transfer,display,system`
-  or `--view-only`
-- `--fps 60 --bitrate 20000`
-- `--duration 60` keep the session for 60 s; `--json` prints machine-readable
-  stats lines
-- `--record out.mjpeg` writes received JPEG frames
-- `--send-file path` sends a file (requires `file_transfer`)
-- `--get-clipboard`, `--set-clipboard "text"` (requires `clipboard`)
-- `--chat "message"`
-- `--lock` asks the host to lock its workstation (requires `system`)
-- `--select-monitor 1` switches the captured monitor
-- `--interactive` reads control commands from stdin
-- `--expected <device-id>` pins the host identity (otherwise the pinned ID from
-  the trust/known-device list is used when present; first contact is TOFU)
-
-Without `--duration`, `--record`, `--json` or `--interactive`, `lrd connect`
-runs the one-shot actions and closes the session.
-
-### Interactive commands
-
-```
-move X Y
-click left down | click left up   (left, right, middle, back, forward)
-scroll DX DY                       (dy > 0 scrolls up)
-key a down | key enter up          (letters, digits, f1..f12, arrows, modifiers, punctuation)
-text Hello world                   (ASCII only; maps to real key events)
-chat message
-clip-get
-clip-set text
-monitor 1
-lock
-quit
-```
-
-Coordinates are pixels in the captured frame of the selected monitor.
-
-## 4. Pairing (trusted device)
-
-1. On the controller: `lrd pair 192.168.1.20`.
-2. Both sides derive the same six-digit code from the two device IDs. The host
-   prints it in the approval prompt; the controller prints it too.
-3. Confirm that the host shows the same code and approve on the host (`y`).
-4. The device is now trusted on the host: future connections with `--auth
-   approval` start without a prompt and receive the host's `trusted_permissions`.
-
-Revoke with `lrd trust remove <device-id>` on the host, or block with
-`lrd block <device-id>`. Blocking revokes trust immediately.
-
-## 5. Password and unattended access
-
-On the host:
-
-```bash
-lrd password set            # Argon2id hash stored in config.json; never plaintext
-lrd password status
-lrd password clear
-```
-
-To allow connections without a local prompt, set `"unattended": true` in the
-host config. Password authentication is then accepted without a prompt for
-trusted devices (when `unattended_require_trusted` is true, the default) and
-for any device when the flag is false. After 5 failed password attempts from
-one IP address the host locks that address out for 60 seconds.
-
-## 6. Clipboard, files, chat, recording
-
-- Clipboard sync is bidirectional while the session is open: the host watches
-  its clipboard and pushes changes; the controller can read/write through
-  `--get-clipboard`/`--set-clipboard` or interactive `clip-get`/`clip-set`.
-  Echo loops are suppressed by comparing with the last text exchanged.
-  Linux X11 hosts do not have clipboard integration in 0.1.0 (Windows does).
-- Files are sent with `--send-file` or while interactive by the host. In 0.1.0
-  the controller initiates transfers (`lrd connect … --send-file`); there is no
-  download command yet. Received files go to `receive_dir` (default
-  `<data>/received`), are never overwritten (`name (1).ext` is used), are
-  verified with SHA-256, and unsafe names are rejected.
-- Chat messages appear in both terminals (`--chat` or interactive `chat`).
-- Recording writes concatenated JPEG frames to the path given with `--record`
-  on the controller. Play with `ffmpeg -i out.mjpeg out.mp4` or a player that
-  reads MJPEG.
-
-## 7. History, logs, diagnostics
-
-```bash
-lrd history                 # local connection history; --clear to delete
-lrd logs --limit 20         # security log (no passwords or clipboard data)
-lrd diagnostics             # platform, monitors, capture, codec, port checks
-lrd status                  # local identity and config summary
-```
-
-## 8. Language and theme
-
-`lrd --lang fa status` prints Persian labels; number formatting supports
-Persian digits. `i18n.rs` holds the complete en/fa table and the RTL direction.
-No graphical interface renders it yet in 0.1.0.
-
-## Limitations you will notice
-
-- **No GUI**: normal operation is through the CLI.
-- **Linux Wayland**: capture/input unsupported; use an X11 session.
-- **Windows UAC**: elevated windows and the secure desktop cannot be controlled.
-- **Locking the remote host** may stop capture (Windows secure desktop).
-- **No automatic reconnect** after a network drop; reconnect manually.
-- **Codec**: MJPEG only (higher bandwidth than H.264).
-- **Audio**: not available.
-- **No two-way file browsing**: sending from controller to host only.

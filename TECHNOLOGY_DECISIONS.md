@@ -10,10 +10,9 @@ predictable latency, first-class cross-platform system bindings and one
 codebase for both OSes. `cargo` provides reproducible builds and tests.
 Chosen.
 
-## UI technology — not yet implemented
+## UI technology — Slint chosen (0.2.0)
 
-The current release is headless (agent + CLI). When the GUI is built, the
-evaluation is:
+0.1.0 was headless. The evaluation was:
 
 | Option | Memory | Startup | RTL | Packaging | Notes |
 |---|---|---|---|---|---|
@@ -107,3 +106,24 @@ DPAPI are not used yet; this is documented as a limitation.
 - A custom transport/crypto protocol.
 - Cloud relay, STUN/TURN, accounts, telemetry.
 - Bundling a C/C++ codec in 0.1.0 without being able to build/verify it here.
+
+
+## 0.2.0 decisions
+
+- **Slint 1.18.1** with `backend-winit`, `renderer-software`, `system-tray`,
+  `accessibility`, `compat-1-2`; no WebView, no Node, no system Qt. Chosen for
+  low memory, single native binary and Rust-native UI. The GUI crate is
+  GPL-3.0-only; other crates stay MIT.
+- **RTL rows** use `HorizontalLayout` with per-child `layout-order` instead of
+  runtime `flex-direction`, because Slint 1.18 reported binding loops for the
+  latter. This keeps Persian RTL layout compiling and predictable.
+- **Identity storage**: Windows DPAPI (`CryptProtectData` with `DPAPI1` magic)
+  for the Ed25519 seed; Linux mode-0600 file. Linux Secret Service is not yet
+  integrated.
+- **Reconnection** is a bounded policy in `lrd-core::reconnect` (5 attempts,
+  exponential backoff) used by the GUI controller; no retry after deliberate
+  disconnect or authentication failure.
+- **Not added**: audio, H.264/hardware codecs, Wayland portal/PipeWire, OS
+  keyring, custom extra encryption layer over TLS 1.3. Reasons: platform
+  libraries/hardware unavailable to verify; TLS 1.3 already provides transport
+  confidentiality/integrity.

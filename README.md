@@ -1,126 +1,126 @@
 # Local Remote Desktop (LRD)
 
-A lightweight, LAN-only remote desktop for Windows and Linux, written in Rust.
-It discovers peers on the local network over UDP, connects directly with QUIC
-and TLS 1.3 (no cloud, no relay, no internet at runtime), streams the real
-desktop as video and injects real mouse and keyboard input.
+A lightweight, LAN-only remote desktop for Windows 10/11 and Linux X11, written in Rust
+with a Slint desktop GUI. Peers are discovered on the local network over UDP and connect
+directly with QUIC and TLS 1.3 — no cloud, no relay, no account, no telemetry.
 
-> **Status: 0.1.0 — core engine works, headless only.**
-> Read [What is implemented](#what-is-implemented) carefully. This release is a
-> working host agent + controller CLI with a tested session engine (54 automated
-> tests: unit, loopback integration and CLI). There is no graphical user
-> interface yet, Linux support is X11 only, and audio is not implemented.
-> Nothing in this file is claimed without evidence; see
-> [TESTING.md](TESTING.md) and [PERFORMANCE.md](PERFORMANCE.md).
+**Version 0.2.0 — graphical desktop release.**
 
-## What is implemented
+![Dashboard, dark theme](docs/screenshots/01-dashboard-dark-en.jpg)
 
-| Area | State |
+More real screenshots (captured from the running application under Xephyr/X11) are in
+[`docs/screenshots/`](docs/screenshots). See [docs/PLATFORM_LIMITS.md](docs/PLATFORM_LIMITS.md)
+for the exact list of tested and untested paths.
+
+## What the application does
+
+| Area | State in 0.2.0 |
 |---|---|
-| QUIC + TLS 1.3 transport with mutual device-certificate authentication | Implemented, tested (loopback) |
-| Ed25519 device identity; device ID = SHA-256 of the public key | Implemented, tested |
-| LAN discovery (UDP broadcast + multicast + loopback, signed packets) | Implemented, tested |
-| Automatic discovery without internet | Implemented, tested |
-| Manual connection by IP / host name / port | Implemented, tested (CLI) |
-| Approval-based connection (host prompt in terminal) | Implemented, tested |
-| Password authentication, Argon2id hashing, rate limiting, lockout | Implemented, tested |
-| Trusted-device pairing with 6-digit code, revocation, blocking | Implemented, tested |
-| Unattended access (password + trusted device) | Implemented, tested |
-| Per-session permission enforcement on the host | Implemented, tested |
-| Video capture — Windows (GDI `BitBlt`) | Implemented, type-checked for `x86_64-pc-windows-msvc`, **not run on Windows yet** |
-| Video capture — Linux X11 (`XShm` / `GetImage`) | Implemented, **not run against a real X server yet** |
-| Video encoding — MJPEG (pure Rust), frame differencing, adaptive quality/scale/FPS | Implemented, tested |
-| Fragmentation over QUIC datagrams, latest-frame reassembly | Implemented, tested |
-| Mouse and keyboard injection — Windows `SendInput`, Linux XTest | Implemented, type-checked (Windows) / compiled (Linux), **not run on a real desktop yet** |
-| Input state cleanup on disconnect (`release_all`) | Implemented |
-| Multi-monitor enumeration and selection (RandR / `EnumDisplayMonitors`) | Implemented, **not run against real monitors yet** |
-| Clipboard sync (Windows clipboard; Linux in-memory only in tests) | Windows implemented (unverified); **X11 clipboard not implemented** |
-| File transfer (chunked stream, SHA-256, no overwrite, path sanitization) | Implemented, tested |
-| Chat | Implemented, tested |
-| Session recording to `.mjpeg` | Implemented, tested |
-| Remote workstation lock (`LockWorkStation` / `loginctl`) | Wired to SYSTEM permission, tested only with synthetic backend |
-| Live metrics (FPS, kbps, RTT, dropped frames, decode time) | Implemented |
-| Session history, security log, diagnostics | Implemented, tested |
-| English and Persian strings + RTL metadata | String table + tests; **no UI renders them yet** |
-| Automatic reconnect | **Not implemented** |
+| Graphical application `lrd-desktop` (Slint, software renderer) | Implemented; smoke, controller and tour scenarios executed under X11 (Xephyr/Xvfb) |
+| Dashboard, device discovery list, trusted/favorite/recent devices, manual IP connect | Implemented; wired to the real backend |
+| Connection workflow: approval prompt, password, 6-digit pairing, trusted device, unattended access | Implemented and exercised in real host/controller sessions |
+| Remote viewer: live frames, mouse/keyboard input, fullscreen, scaling, monitor selection, quality/FPS controls, clipboard, file transfer, chat, recording, reconnect/disconnect, session metrics | Implemented in the GUI and connected to the real session backend |
+| Host control screen: enable/disable hosting, incoming approval dialog, trust/block/revoke, permissions, unattended settings, security log, active sessions | Implemented |
+| Settings: device name, language (English/Persian RTL), theme (dark/light/system), network port, security/password/permissions/clipboard/files, streaming (FPS/quality/bitrate), audio notice, diagnostics, startup, About | Implemented; changes persist to the config file. Hotkeys and notification settings from the design brief are not implemented. |
+| System tray: open, start/stop hosting, status, settings, quit | Implemented with Slint's tray API; falls back cleanly with `--no-tray` or when no tray exists |
+| File transfer (upload and download, multiple files one after another, progress, cancel, SHA-256, no overwrite, path sanitization, size limits) | Implemented; loopback integration tests for upload/reject; GUI download/upload handlers wired |
+| Automatic reconnect with bounded exponential backoff (5 attempts: 1,2,4,8,16 s) | Implemented in `lrd-core::reconnect` and used by the GUI controller; not after deliberate disconnect or auth failure |
+| Clipboard sync on Linux X11 | Implemented (`x11_clipboard.rs`, X11 selection protocol with a background thread); tested in-process on Xvfb/Xephyr |
+| Clipboard sync on Windows | Implemented with Win32 clipboard APIs; compiles on Windows, not run here |
+| Windows persistence: DPAPI-protected identity key, registry Run key | Implemented; compiles on Windows, not run here |
+| Linux persistence: identity file with mode 0600, XDG autostart entry | Implemented and exercised on Linux |
+| Screen capture / input: Linux X11 (XShm/GetImage, XTest, RandR), Windows (GDI BitBlt, SendInput, EnumDisplayMonitors) | Implemented; Linux X11 compiled; native capture was not exercised on a physical desktop in this environment (tests use the synthetic backend) |
+| Video: MJPEG, fragmentation over QUIC datagrams, adaptive quality/scale/FPS, dropped-frame handling | Implemented and tested |
+| Audio streaming | **Not implemented.** The permission bit and config flag exist; there is no capture/playback pipeline and no working audio UI control. |
+| H.264 / HEVC / AV1, hardware encoders | **Not implemented.** Protocol enum values exist; negotiation only accepts MJPEG and reports unsupported codecs clearly. |
+| Wayland screen capture / input (XDG Desktop Portal + PipeWire) | **Not implemented.** Wayland is detected and reported with a clear message; XWayland is not used to bypass Wayland's security model. |
+| OS keyring / Secret Service | **Not implemented.** Linux uses a 0600 identity file; Windows uses DPAPI for the identity. |
 
-### Not implemented in 0.1.0
+The CLI (`lrd`) and headless host agent (`lrdd`) remain available for diagnostics and
+automation. The graphical application is the primary product.
 
-Graphical UI (Slint/Tauri/etc.), Wayland capture/input (XDG portal + PipeWire),
-H.264/HEVC/AV1 codecs and hardware encoding/decoding, audio streaming,
-Linux X11 clipboard, automatic reconnection, session resumption, pause/resume
-of file transfers, OS keyring/DPAPI key storage, Windows installer and Linux
-packages actually built and tested, real two-machine LAN tests.
+## Install and run
 
-See [SECURITY.md](SECURITY.md), [TROUBLESHOOTING.md](TROUBLESHOOTING.md) and the
-"What is not verified" section of [TESTING.md](TESTING.md) for the exact
-limitations.
+Packages and installers are produced by the scripts in `packaging/`. See
+[INSTALLATION.md](INSTALLATION.md) for exact steps on Linux Mint 22.3 Cinnamon, Ubuntu,
+Windows 10 and Windows 11.
 
-## Quick start (Linux, same machine, no display needed)
+- **Debian/Ubuntu/Mint**: `sudo apt install ./lrd_0.2.0_amd64.deb`, then start
+  **Local Remote Desktop** from the menu (or run `lrd-desktop`).
+- **Running from source**: `cargo build --release --workspace`, then
+  `./target/release/lrd-desktop`.
 
-```bash
-cargo build --release
+Allow UDP ports **47820** (discovery) and **47821** (sessions) on private networks in
+your firewall when prompted.
 
-# Host (synthetic test pattern, auto-approve for the smoke test only):
-./target/release/lrdd --config-dir /tmp/lrd-host --name "Test Host" --synthetic 1920x1080 --approve-all
+## First session
 
-# Controller, in another terminal:
-./target/release/lrd --config-dir /tmp/lrd-client discover --timeout 3
-./target/release/lrd --config-dir /tmp/lrd-client connect 127.0.0.1 --auth approval --duration 5 --json
+1. On the computer to be controlled, open **Local Remote Desktop** → **Host** and turn
+   remote access on. Note the device name and the 6-digit pairing code.
+2. On the other computer, open the **Devices** page or click **Connect**, pick the host
+   from the discovered list or type its IP address, and choose an authentication method
+   (approval, password, or pairing code).
+3. On the host, approve the incoming request in the dialog (or use a configured trusted
+   device, password or unattended policy).
+4. The viewer opens with the remote screen. Use the toolbar for clipboard, files, chat,
+   recording, scaling, monitor selection, quality and reconnect/disconnect.
+
+Detailed instructions: [USER_GUIDE.md](USER_GUIDE.md),
+[docs/HOST_GUIDE.md](docs/HOST_GUIDE.md), [docs/CONTROLLER_SETUP.md](docs/CONTROLLER_SETUP.md),
+[NETWORKING.md](NETWORKING.md).
+
+## Build, test and package
+
+```sh
+cargo build --release --workspace        # lrd-desktop, lrd, lrdd
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace                   # unit, loopback integration, GUI smoke if DISPLAY is set
+xvfb-run -a cargo test --workspace       # GUI smoke test on headless Linux
+packaging/linux/build-deb.sh             # .deb
+packaging/linux/build-appimage.sh        # AppImage
+packaging/windows/build-portable.ps1     # Windows portable ZIP
 ```
 
-On two real LAN machines (Linux X11 or Windows):
+See [BUILD.md](BUILD.md), [TESTING.md](TESTING.md), [docs/PACKAGING.md](docs/PACKAGING.md)
+and [CI workflow](.github/workflows/ci.yml).
 
-```bash
-# Machine B (controlled):
-lrd --config-dir ~/.config/lrd password set        # optional: password auth
-lrdd                                                # shows device ID and LAN IP, prompts for approvals
+## Security model (short)
 
-# Machine A (controller):
-lrd discover
-lrd connect 192.168.1.20 --auth approval            # press y on machine B
-# or:
-lrd connect 192.168.1.20 --auth password            # LRD_PASSWORD or prompt
-lrd pair 192.168.1.20                               # trusted pairing
-```
+- Mutual TLS 1.3 with self-signed device certificates whose public key hash is the device ID.
+- Ed25519 identity keys; Argon2id password hashes; rate limiting and lockout.
+- No automatic approval of unknown devices. Unattended access requires explicit configuration.
+- File names sanitized, no overwrite, SHA-256 verified, size limited.
+- Host re-checks block/revoke policy during a session and ends the session when it changes.
+- Passwords, keys and file contents are never written to logs.
 
-`lrd connect --interactive` accepts control commands from stdin
-(`move X Y`, `click left down`, `key a down`, `text hello`, `scroll 0 3`, …).
-`lrd connect --record session.mjpeg` records received frames.
+Read [SECURITY.md](SECURITY.md) before exposing a host on an untrusted network.
 
-Open UDP 47820 (discovery) and UDP 47821 (sessions, configurable) on the local
-network only. LRD never disables a firewall.
+## Known limitations
 
-## Repository layout
+- Audio streaming, H.264/hardware encoding, Wayland native capture/input, OS keyring
+  integration and cross-platform installers tested on real hardware are not complete.
+  See [docs/PLATFORM_LIMITS.md](docs/PLATFORM_LIMITS.md) and
+  [docs/AUDIT.md](docs/AUDIT.md) for the full audit trail.
+- Physical two-machine Windows/Linux runtime verification could not be performed in the
+  development environment; CI compiles and tests Windows code but cannot test its
+  interactive desktop capture. Manual steps are in [TESTING.md](TESTING.md).
+- Binaries and installers are unsigned.
+- The GUI crate is GPL-3.0-only (Slint's software renderer/winit stack); the other
+  crates are MIT as declared in the workspace. Review licensing before redistribution.
 
-```
-crates/lrd-proto      wire protocol: messages, permissions, fragmentation
-crates/lrd-crypto     identity, TLS config, Argon2id, pairing codes
-crates/lrd-codec      MJPEG encode/decode, downscale, frame differencing
-crates/lrd-platform   capture/input/clipboard traits; X11, Windows, synthetic
-crates/lrd-net        UDP discovery, QUIC endpoint, control stream framing
-crates/lrd-core       config, auth policy, host + controller engines, files, i18n
-crates/lrdd           host agent binary
-crates/lrd            controller CLI binary
-packaging/            package build scripts (DEB/AppImage/RPM, Windows)
-.github/workflows/    CI
-```
+## Documentation index
 
-## Documentation
-
-[ARCHITECTURE](ARCHITECTURE.md) · [TECHNOLOGY_DECISIONS](TECHNOLOGY_DECISIONS.md) ·
-[BUILD](BUILD.md) · [INSTALLATION](INSTALLATION.md) · [USER_GUIDE](USER_GUIDE.md) ·
-[NETWORKING](NETWORKING.md) · [SECURITY](SECURITY.md) · [PERFORMANCE](PERFORMANCE.md) ·
-[TESTING](TESTING.md) · [TROUBLESHOOTING](TROUBLESHOOTING.md) ·
-[CONTRIBUTING](CONTRIBUTING.md) · [CHANGELOG](CHANGELOG.md) · [AGENTS](AGENTS.md) ·
-[NAMING](docs/NAMING.md)
-
-## Product name
-
-The temporary working name is **Local Remote Desktop**, identifier `lrd` /
-`lrdd`, binary names `lrd` and `lrdd`. Five name candidates and the naming
-rationale are in [docs/NAMING.md](docs/NAMING.md).
-
-## License
-
-MIT (see `Cargo.toml`; a LICENSE file should be added before a public release).
+- [INSTALLATION.md](INSTALLATION.md) — per-OS installation and first run
+- [USER_GUIDE.md](USER_GUIDE.md) — every screen and workflow
+- [docs/HOST_GUIDE.md](docs/HOST_GUIDE.md) — hosting setup and security
+- [docs/CONTROLLER_SETUP.md](docs/CONTROLLER_SETUP.md) — connecting to a host
+- [NETWORKING.md](NETWORKING.md) — LAN discovery, ports, firewall, manual IP
+- [SECURITY.md](SECURITY.md) — security model, review and tests
+- [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
+- [BUILD.md](BUILD.md) · [TESTING.md](TESTING.md) · [docs/PACKAGING.md](docs/PACKAGING.md)
+- [ARCHITECTURE.md](ARCHITECTURE.md) · [TECHNOLOGY_DECISIONS.md](TECHNOLOGY_DECISIONS.md)
+- [PERFORMANCE.md](PERFORMANCE.md) · [CHANGELOG.md](CHANGELOG.md) ·
+  [docs/RELEASE_NOTES_0.2.0.md](docs/RELEASE_NOTES_0.2.0.md)
+- [docs/PLATFORM_LIMITS.md](docs/PLATFORM_LIMITS.md) · [docs/AUDIT.md](docs/AUDIT.md) ·
+  [docs/NAMING.md](docs/NAMING.md) · [CONTRIBUTING.md](CONTRIBUTING.md)

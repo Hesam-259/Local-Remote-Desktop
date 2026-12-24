@@ -3,6 +3,45 @@
 All notable changes are documented here. Format based on Keep a Changelog;
 the project uses semantic versioning.
 
+## [0.2.0] — 2026-12-24
+
+Graphical desktop release.
+
+### Added
+
+- `crates/lrd-gui`: Slint application `lrd-desktop` with Dashboard, Devices,
+  Host, Settings, Diagnostics and Session viewer; system tray; dark/light/system
+  themes; English and Persian (RTL) localization.
+- GUI connection workflow: approval dialog, password, pairing code, trusted
+  device, unattended policy, permission selection and cancellation.
+- Viewer controls for scaling/fullscreen, monitor selection, quality/FPS/bitrate,
+  clipboard send/get, file upload/download, chat, recording, session stats,
+  reconnect and disconnect.
+- X11 clipboard implementation (`lrd-platform/src/x11_clipboard.rs`) and tests.
+- Bidirectional file transfer helpers and GUI handlers (upload/download).
+- Bounded automatic reconnect (`lrd-core/src/reconnect.rs`).
+- Windows DPAPI identity protection, UTF-8 text input hook, XDG/HKCU autostart.
+- Host live policy: blocking a device or revoking trust ends active sessions.
+- GUI smoke/controller/tour scenarios with real screenshots in `docs/screenshots/`.
+- New docs: host guide, controller setup, platform limits, packaging guide,
+  release notes; updated README/INSTALLATION/USER_GUIDE/TESTING/BUILD.
+- Updated packaging scripts and CI (Xvfb GUI tests, `.deb`/AppImage, Windows
+  portable ZIP and Inno Setup).
+
+### Changed
+
+- Host `evaluate()` runs under `block_in_place` on multi-thread runtimes so a
+  blocking GUI approver does not stall QUIC I/O; control lines and frame
+  reassembly are bounded.
+- Workspace is clippy-clean with `-D warnings` and formatted.
+- 75 automated tests pass.
+
+### Not included
+
+- Audio streaming; H.264/HEVC/AV1 and hardware codecs; Wayland portal/PipeWire
+  capture/input; OS keyring/Secret Service; hotkey/notification settings UI;
+  signed installers; real-hardware Windows/Linux desktop verification.
+
 ## [0.1.0] — 2026-12-23
 
 First working core release: headless host agent and controller CLI.

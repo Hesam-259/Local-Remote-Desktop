@@ -9,8 +9,10 @@
 //!  * `synthetic`: deterministic test-pattern backend used by automated tests
 //!    on machines without a display server. It is never selected by default.
 //!
+//! Implemented clipboard: Windows CF_UNICODETEXT and Linux X11 CLIPBOARD
+//! (pure-Rust selection owner).
 //! Not implemented: Wayland capture/input (the XDG portal + PipeWire path is
-//! detected and reported as unsupported), audio capture, Linux clipboard.
+//! detected and reported as unsupported) and audio capture.
 
 use lrd_proto::{Key, MonitorInfo, MouseButton, RawFrame};
 use thiserror::Error;
@@ -20,6 +22,21 @@ pub mod linux;
 pub mod synthetic;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(target_os = "linux")]
+pub mod x11_clipboard;
+
+/// Secret protection helpers for the current OS. On Windows this is DPAPI
+/// (`protect`/`unprotect`).
+#[cfg(windows)]
+pub mod protect {
+    use crate::PlatformError;
+    pub fn protect_secret(plain: &[u8]) -> Result<Vec<u8>, PlatformError> {
+        crate::windows::protect_secret(plain)
+    }
+    pub fn unprotect_secret(blob: &[u8]) -> Result<Vec<u8>, PlatformError> {
+        crate::windows::unprotect_secret(blob)
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum PlatformError {
@@ -68,6 +85,14 @@ pub trait Input: Send {
     /// `dy > 0` scrolls up, `dx > 0` scrolls right.
     fn scroll(&mut self, dx: i32, dy: i32) -> Result<(), PlatformError>;
     fn key(&mut self, key: Key, pressed: bool) -> Result<(), PlatformError>;
+    /// Inject Unicode text as if typed by the user. Backends that cannot do
+    /// this return `PlatformError::Unsupported`; the host then falls back to
+    /// ASCII key mapping.
+    fn text(&mut self, _text: &str) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported(
+            "direct Unicode text input is not implemented by this backend".into(),
+        ))
+    }
     /// Release every key and mouse button currently held. Must be safe to call
     /// at any time (including when nothing is held).
     fn release_all(&mut self) -> Result<(), PlatformError>;
@@ -159,11 +184,19 @@ fn open_windows() -> Result<Platform, PlatformError> {
 fn open_linux_x11() -> Result<Platform, PlatformError> {
     let capture = linux::X11Capture::new()?;
     let input = linux::X11Input::new()?;
+    // Clipboard is optional: a session without CLIPBOARD support still works.
+    let clipboard = match linux::X11Clipboard::new() {
+        Ok(c) => Some(Box::new(c) as Box<dyn Clipboard>),
+        Err(e) => {
+            eprintln!("platform: X11 clipboard unavailable: {e}");
+            None
+        }
+    };
     Ok(Platform {
         display_server: DisplayServer::X11,
         capture: Box::new(capture),
         input: Box::new(input),
-        clipboard: None,
+        clipboard,
     })
 }
 
@@ -172,6 +205,25 @@ fn open_linux_x11() -> Result<Platform, PlatformError> {
     Err(PlatformError::Unsupported(
         "the X11 backend is only available on Linux".into(),
     ))
+}
+
+/// Open only the clipboard backend, without screen capture or input.
+/// Used by the controller to synchronize the local clipboard.
+pub fn open_clipboard() -> Option<Box<dyn Clipboard>> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::X11Clipboard::new()
+            .ok()
+            .map(|c| Box::new(c) as Box<dyn Clipboard>)
+    }
+    #[cfg(windows)]
+    {
+        Some(Box::new(windows::WindowsClipboard::new()) as Box<dyn Clipboard>)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        None
+    }
 }
 
 /// Lock the local workstation. Fails cleanly when the OS does not permit it.

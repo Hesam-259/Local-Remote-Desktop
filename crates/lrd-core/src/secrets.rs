@@ -1,17 +1,36 @@
 //! Local secret storage helpers: device identity key and password setup.
 
-use crate::config::{restrict_permissions, Paths};
+use crate::config::Paths;
 use lrd_crypto::Identity;
 use std::path::Path;
 
+/// Magic prefix for a DPAPI-protected identity seed on Windows.
+#[cfg(windows)]
+const DPAPI_MAGIC: &[u8; 6] = b"DPAPI1";
+
+/// Decode the raw identity file content into a 32-byte seed.
+fn decode_identity(bytes: &[u8]) -> Option<[u8; 32]> {
+    if let Ok(seed) = <[u8; 32]>::try_from(bytes) {
+        return Some(seed);
+    }
+    #[cfg(windows)]
+    {
+        if bytes.starts_with(DPAPI_MAGIC) {
+            let plain =
+                lrd_platform::protect::unprotect_secret(&bytes[DPAPI_MAGIC.len()..]).ok()?;
+            return <[u8; 32]>::try_from(plain.as_slice()).ok();
+        }
+    }
+    None
+}
+
 /// Load the device identity from `path`, creating a new one if absent.
-/// On Unix the file is created with mode 0600. Windows uses the per-user
-/// profile directory; DPAPI encryption of the key file is not implemented in
-/// this version.
+/// On Unix the file is created with mode 0600. On Windows the seed is
+/// protected with DPAPI for the current user.
 pub fn load_or_create_identity(paths: &Paths) -> std::io::Result<Identity> {
     let path = paths.identity_file();
     if let Ok(bytes) = std::fs::read(&path) {
-        if let Ok(seed) = <[u8; 32]>::try_from(bytes.as_slice()) {
+        if let Some(seed) = decode_identity(&bytes) {
             return Ok(Identity::from_seed(seed));
         }
         // Corrupt key file: preserve it and create a new identity.
@@ -39,7 +58,17 @@ pub fn write_identity(path: &Path, id: &Identity) -> std::io::Result<()> {
             .open(path)?;
         f.write_all(&id.seed())?;
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let protected =
+            lrd_platform::protect::protect_secret(&id.seed()).map_err(std::io::Error::other)?;
+        let mut bytes = Vec::with_capacity(DPAPI_MAGIC.len() + protected.len());
+        bytes.extend_from_slice(DPAPI_MAGIC);
+        bytes.extend_from_slice(&protected);
+        std::fs::write(path, bytes)?;
+        restrict_permissions(path);
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         std::fs::write(path, id.seed())?;
         restrict_permissions(path);
@@ -50,7 +79,7 @@ pub fn write_identity(path: &Path, id: &Identity) -> std::io::Result<()> {
 /// Load the identity saved at an explicit path (used by tests).
 pub fn load_identity_at(path: &Path) -> Option<Identity> {
     let bytes = std::fs::read(path).ok()?;
-    let seed = <[u8; 32]>::try_from(bytes.as_slice()).ok()?;
+    let seed = decode_identity(&bytes)?;
     Some(Identity::from_seed(seed))
 }
 

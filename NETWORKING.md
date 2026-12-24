@@ -93,10 +93,13 @@ JSON lines (max 256 KiB): `Hello`, `ServerHello`, `AuthResult`, `SessionStarted`
 
 ## Reconnection and failure handling
 
-Not implemented in 0.1.0: on network loss the session ends, the controller
-reports the error and exits. The host releases all held keys/buttons on
-disconnect and ends the session cleanly. Manual reconnect starts a new
-authenticated session; trust is re-evaluated every time.
+0.2.0: the GUI controller retries unexpected disconnects with bounded
+exponential backoff (up to 5 attempts: 1, 2, 4, 8, 16 s) and shows the status.
+Deliberate disconnect and authentication failures are never retried
+automatically. The host releases all held keys/buttons on disconnect and ends
+the session cleanly. Every reconnect is a new authenticated session; trust and
+block policy are re-evaluated every time. The CLI controller still exits on
+network loss (manual reconnect).
 
 ## Firewall guidance
 

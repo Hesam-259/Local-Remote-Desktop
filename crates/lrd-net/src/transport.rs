@@ -1,7 +1,7 @@
 //! QUIC endpoint helpers and control-stream framing.
 
 use lrd_crypto::{client_tls_config, server_tls_config, Identity};
-use lrd_proto::{ControlMessage, ALPN, MAX_CONTROL_LINE};
+use lrd_proto::{ControlMessage, MAX_CONTROL_LINE};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;

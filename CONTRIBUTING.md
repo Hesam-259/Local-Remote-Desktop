@@ -8,7 +8,8 @@ rules.
 1. Open an issue describing the change or bug (with OS, version, logs).
 2. Branch from the main branch: `git switch -c feature/<name>`.
 3. Keep changes small and focused. Add or update tests.
-4. Run `cargo fmt --all`, `cargo test --workspace`, `cargo build --release`.
+4. Run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
+   `cargo test --workspace` (use `xvfb-run -a` on headless Linux), `cargo build --release`.
    If you touch `crates/lrd-platform/src/windows.rs`, also run
    `cargo check -p lrd-platform --target x86_64-pc-windows-msvc`.
 5. Update documentation that the change affects (README table, USER_GUIDE,

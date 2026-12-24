@@ -6,7 +6,8 @@ use lrd_net::transport::send_msg;
 use lrd_net::{Endpoint, SessionChannel};
 use lrd_proto::{
     AuthRequest, Codec, ControlMessage, InputEvent, PeerInfo, Permissions, QualityUpdate, RawFrame,
-    Reassembler, SessionRequest, VideoChunkHeader, ALPN, DEFAULT_PORT, PROTOCOL_VERSION,
+    Reassembler, RemoteFileEntry, SessionRequest, VideoChunkHeader, ALPN, DEFAULT_PORT,
+    MAX_CONTROL_LINE, PROTOCOL_VERSION,
 };
 use std::net::SocketAddr;
 use std::path::Path;
@@ -178,7 +179,14 @@ impl ClientSession {
                 }
                 r = self.recv.read(&mut buf) => {
                     match r {
-                        Ok(Some(n)) => self.read_buf.extend_from_slice(&buf[..n]),
+                        Ok(Some(n)) => {
+                            self.read_buf.extend_from_slice(&buf[..n]);
+                            if self.read_buf.len() > MAX_CONTROL_LINE {
+                                return Err(ClientError::Protocol(
+                                    "control message too large".into(),
+                                ));
+                            }
+                        }
                         Ok(None) => {
                             if self.read_buf.iter().any(|b| !b.is_ascii_whitespace()) {
                                 return Err(ClientError::Protocol("truncated control message".into()));
@@ -494,7 +502,6 @@ pub async fn send_file(session: &mut ClientSession, path: &Path) -> Result<Strin
         .await
         .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
     {
-        use tokio::io::AsyncWriteExt;
         let mut file = tokio::fs::File::open(path).await?;
         tokio::io::copy(&mut file, &mut uni)
             .await
@@ -535,6 +542,113 @@ pub async fn send_file(session: &mut ClientSession, path: &Path) -> Result<Strin
             }
         }
     }
+}
+
+/// Ask the host for the list of files in its share folder. The host only
+/// answers when this session has the `file_transfer` permission and file
+/// transfer is enabled in its settings.
+pub async fn list_remote_files(
+    session: &mut ClientSession,
+) -> Result<Vec<RemoteFileEntry>, ClientError> {
+    let transfer_id = lrd_proto::now_us();
+    session
+        .send(&ControlMessage::FileListRequest { transfer_id })
+        .await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let ev = tokio::time::timeout_at(deadline, session.next_event())
+            .await
+            .map_err(|_| ClientError::FileTransfer("file listing timed out".into()))??;
+        match ev {
+            Some(ClientEvent::Message(ControlMessage::FileList {
+                transfer_id: id,
+                entries,
+            })) if id == transfer_id => return Ok(entries),
+            Some(ClientEvent::Message(ControlMessage::FileReject {
+                transfer_id: id,
+                reason,
+            })) if id == transfer_id => return Err(ClientError::FileTransfer(reason)),
+            Some(ClientEvent::Message(ControlMessage::Error { code, message })) => {
+                return Err(ClientError::FileTransfer(format!("{code}: {message}")))
+            }
+            Some(_) => continue,
+            None => return Err(ClientError::Closed("connection closed".into())),
+        }
+    }
+}
+
+/// Download one file from the host share folder into `dest_dir`.
+///
+/// The destination name is sanitized and never overwrites an existing file.
+/// The SHA-256 sent by the host is verified before the `.part` file is moved
+/// into place. `progress(written, total)` is called after every chunk.
+pub async fn download_file(
+    session: &mut ClientSession,
+    name: &str,
+    dest_dir: &Path,
+    progress: &mut (dyn FnMut(u64, u64) + Send),
+) -> Result<std::path::PathBuf, ClientError> {
+    let transfer_id = lrd_proto::now_us();
+    session
+        .send(&ControlMessage::FileGet {
+            transfer_id,
+            name: name.to_string(),
+        })
+        .await?;
+    let offer = {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let ev = tokio::time::timeout_at(deadline, session.next_event())
+                .await
+                .map_err(|_| {
+                    ClientError::FileTransfer("host did not answer the download request".into())
+                })??;
+            match ev {
+                Some(ClientEvent::Message(ControlMessage::FileGetOffer {
+                    transfer_id: id,
+                    name,
+                    size,
+                    sha256,
+                })) if id == transfer_id => break (name, size, sha256),
+                Some(ClientEvent::Message(ControlMessage::FileReject {
+                    transfer_id: id,
+                    reason,
+                })) if id == transfer_id => return Err(ClientError::FileTransfer(reason)),
+                Some(ClientEvent::Message(ControlMessage::Error { code, message })) => {
+                    return Err(ClientError::FileTransfer(format!("{code}: {message}")))
+                }
+                Some(_) => continue,
+                None => return Err(ClientError::Closed("connection closed".into())),
+            }
+        }
+    };
+    let (offer_name, size, sha256) = offer;
+    let mut receiver = crate::files::FileReceiver::new(dest_dir, &offer_name, size, 0)
+        .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
+    let mut uni = tokio::time::timeout(Duration::from_secs(15), session.connection.accept_uni())
+        .await
+        .map_err(|_| ClientError::FileTransfer("timed out waiting for the file stream".into()))?
+        .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
+    progress(0, size);
+    let mut buf = vec![0u8; 64 * 1024];
+    while receiver.written < receiver.size {
+        let read = tokio::time::timeout(Duration::from_secs(300), uni.read(&mut buf))
+            .await
+            .map_err(|_| ClientError::FileTransfer("download timed out".into()))?
+            .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
+        let Some(n) = read else { break };
+        if n == 0 {
+            break;
+        }
+        receiver
+            .write_chunk(&buf[..n])
+            .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
+        progress(receiver.written, receiver.size);
+    }
+    let path = receiver
+        .finish(&sha256)
+        .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
+    Ok(path)
 }
 
 /// Records received JPEG frames to an `.mjpeg` file (concatenated JPEG

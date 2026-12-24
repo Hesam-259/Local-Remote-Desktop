@@ -5,6 +5,9 @@
 //!  * Capture: XShm (MIT-SHM) when available, `GetImage` otherwise.
 //!  * Input: XTest extension (`XTestFakeInput`).
 //!  * Monitors: RandR 1.5 `GetMonitors`, falling back to the root window.
+//!  * Clipboard: CLIPBOARD selection with UTF8_STRING (see `x11_clipboard`).
+
+pub use crate::x11_clipboard::X11Clipboard;
 
 use crate::{Capture, Input, PlatformError};
 use lrd_proto::{Key, MonitorInfo, MouseButton, RawFrame};
@@ -80,7 +83,7 @@ pub struct X11Capture {
     red_mask: u32,
     blue_mask: u32,
     shm_ok: bool,
-    shm: Option<ShmSegment>,
+    shm: Option<(ShmSegment, u32)>,
 }
 
 impl X11Capture {
@@ -127,18 +130,18 @@ impl X11Capture {
         match (self.red_mask, self.blue_mask) {
             (0xff0000, 0xff) => {
                 // BGRX (most common depth-24 truecolor layout).
-                for px in data.chunks_exact(4).take(n) {
+                for px in data.as_chunks::<4>().0.iter().take(n) {
                     out.extend_from_slice(&[px[2], px[1], px[0], 255]);
                 }
             }
             (0xff, 0xff0000) => {
-                for px in data.chunks_exact(4).take(n) {
+                for px in data.as_chunks::<4>().0.iter().take(n) {
                     out.extend_from_slice(&[px[0], px[1], px[2], 255]);
                 }
             }
             _ => {
                 // Generic mask extraction.
-                for px in data.chunks_exact(4).take(n) {
+                for px in data.as_chunks::<4>().0.iter().take(n) {
                     let v = u32::from_ne_bytes([px[0], px[1], px[2], px[3]]);
                     let r = extract_mask(v, self.red_mask);
                     let g = extract_mask(v, 0xff00);
@@ -252,24 +255,30 @@ impl Capture for X11Capture {
 
         if self.shm_ok {
             let recreate = match &self.shm {
-                Some(seg) => seg.size < needed,
+                Some((seg, _)) => seg.size < needed,
                 None => true,
             };
             if recreate {
-                if let Some(old) = self.shm.take() {
-                    let _ = self.conn.shm_detach(old.id as u32);
+                if let Some((old, old_xid)) = self.shm.take() {
+                    let _ = self.conn.shm_detach(old_xid);
                     let _ = self.conn.flush();
                     drop(old);
                 }
+                let xid = self
+                    .conn
+                    .generate_id()
+                    .map_err(other("generate_id for shm"))?;
                 let seg = ShmSegment::new(needed)?;
+                // The first argument is the X resource ID (shmseg), the second
+                // is the SysV shared memory segment id. Both must be distinct.
                 self.conn
-                    .shm_attach(seg.id as u32, seg.id as u32, false)
+                    .shm_attach(xid, seg.id as u32, false)
                     .map_err(other("shm_attach"))?
                     .check()
                     .map_err(other("shm_attach check"))?;
-                self.shm = Some(seg);
+                self.shm = Some((seg, xid));
             }
-            let seg = self.shm.as_ref().unwrap();
+            let (seg, xid) = self.shm.as_ref().unwrap();
             let img = self.conn.shm_get_image(
                 self.root,
                 monitor.x as i16,
@@ -278,7 +287,7 @@ impl Capture for X11Capture {
                 h as u16,
                 u32::MAX,
                 u8::from(ImageFormat::Z_PIXMAP),
-                seg.id as u32,
+                *xid,
                 0,
             );
             match img {
@@ -348,7 +357,7 @@ impl X11Input {
         let setup = conn.setup();
         let min = setup.min_keycode;
         let max = setup.max_keycode;
-        let count = (max - min) as u8 + 1;
+        let count = (max - min) + 1;
         let reply = conn
             .get_keyboard_mapping(min, count)
             .map_err(other("get_keyboard_mapping"))?
@@ -483,6 +492,73 @@ impl Input for X11Input {
             }
             Ok(())
         }
+    }
+
+    fn text(&mut self, text: &str) -> Result<(), PlatformError> {
+        // Remap a spare keycode to the Unicode keysym (0x0100_0000 + code
+        // point) for each character, press and release it, then clear the
+        // mapping. This is the standard X11 method for typing arbitrary
+        // Unicode characters (used by xdotool and others).
+        let count = text.chars().count();
+        if count == 0 || count > 1024 {
+            return Ok(());
+        }
+        let map = self
+            .conn
+            .get_keyboard_mapping(8u8, 248)
+            .map_err(other("get keyboard mapping"))?
+            .reply()
+            .map_err(other("get keyboard mapping reply"))?;
+        let per = map.keysyms_per_keycode as usize;
+        if per == 0 {
+            return Err(PlatformError::Other("empty X11 keyboard mapping".into()));
+        }
+        let mut spare: Option<u8> = None;
+        for kc in 8u16..256 {
+            let start = (kc as usize - 8) * per;
+            if start + per <= map.keysyms.len()
+                && map.keysyms[start..start + per].iter().all(|&k| k == 0)
+            {
+                spare = Some(kc as u8);
+                break;
+            }
+        }
+        let kc = spare
+            .ok_or_else(|| PlatformError::Other("no spare X11 keycode for text input".into()))?;
+        let mut syms = vec![0u32; per];
+        for ch in text.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            let cp = ch as u32;
+            let keysym = if cp < 0x100 { cp } else { 0x0100_0000 + cp };
+            syms[0] = keysym;
+            syms[1] = keysym;
+            self.conn
+                .change_keyboard_mapping(1, kc, per as u8, &syms)
+                .map_err(other("change keyboard mapping"))?;
+            // Round trip so the server applies the mapping before the press.
+            self.conn
+                .get_input_focus()
+                .map_err(other("sync"))?
+                .reply()
+                .map_err(other("sync reply"))?;
+            self.fake(XT_TEST_KEY_PRESS, kc, 0, 0)?;
+            self.fake(XT_TEST_KEY_RELEASE, kc, 0, 0)?;
+            self.conn.flush().map_err(other("flush"))?;
+        }
+        // Clear the temporary mapping.
+        for s in syms.iter_mut() {
+            *s = 0;
+        }
+        let _ = self.conn.change_keyboard_mapping(1, kc, per as u8, &syms);
+        let _ = self.conn.flush();
+        let _ = self
+            .conn
+            .get_input_focus()
+            .ok()
+            .and_then(|c| c.reply().ok());
+        Ok(())
     }
 
     fn release_all(&mut self) -> Result<(), PlatformError> {

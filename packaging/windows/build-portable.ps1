@@ -1,23 +1,31 @@
-# Build a portable Windows zip for Local Remote Desktop (LRD).
-# UNTESTED in 0.1.0 - run on Windows 10/11 with the MSVC toolchain.
-param(
-    [string]$Version = "0.1.0"
-)
+# Build a portable ZIP of Local Remote Desktop (LRD) for Windows x64.
+# Run from the repository root after: cargo build --release --workspace
+# Output: packaging\out\LRD-<version>-windows-x64-portable.zip
 $ErrorActionPreference = "Stop"
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $Root
-
-cargo build --release --workspace
-if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-
+$Version = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
 $Out = Join-Path $Root "packaging\out"
-$Stage = Join-Path $Out "LRD-$Version-windows-x64"
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+$Stage = Join-Path $Out "portable"
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
-New-Item -ItemType Directory -Path $Stage | Out-Null
+New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 
-Copy-Item "target\release\lrd.exe"  $Stage
-Copy-Item "target\release\lrdd.exe" $Stage
-Copy-Item "README.md","USER_GUIDE.md","INSTALLATION.md","TROUBLESHOOTING.md" $Stage
+foreach ($f in @("lrd-desktop.exe", "lrd.exe", "lrdd.exe")) {
+  $src = Join-Path $Root "target\release\$f"
+  if (-not (Test-Path $src)) { throw "Missing $src - run cargo build --release --workspace first" }
+  Copy-Item $src $Stage
+}
+Copy-Item (Join-Path $Root "README.md"), (Join-Path $Root "USER_GUIDE.md"), (Join-Path $Root "INSTALLATION.md"), (Join-Path $Root "TROUBLESHOOTING.md") $Stage
+# Documents for the portable folder.
+Set-Content -Path (Join-Path $Stage "START-HERE.txt") -Encoding UTF8 -Value @"
+Local Remote Desktop $Version (portable)
+Run lrd-desktop.exe to open the application.
+Allow UDP 47820/47821 on private networks in Windows Firewall when prompted.
+These binaries are unsigned; Windows SmartScreen may ask for confirmation.
+Do not run the host as a Windows service: desktop capture and input must run
+in your interactive user session.
+"@
 
 $Zip = Join-Path $Out "LRD-$Version-windows-x64-portable.zip"
 if (Test-Path $Zip) { Remove-Item $Zip }

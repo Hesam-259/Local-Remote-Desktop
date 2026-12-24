@@ -10,7 +10,8 @@ use lrd_net::{peer_device_id, Endpoint, LineReader, SessionChannel};
 use lrd_platform::{self, Capture, Input, Platform};
 use lrd_proto::{
     fragment_frame, now_us, AuthRequest, Codec, ControlMessage, InputEvent, MonitorInfo, PeerInfo,
-    Permissions, QualityUpdate, SessionRequest, VideoChunkHeader, PROTOCOL_VERSION,
+    Permissions, QualityUpdate, RemoteFileEntry, SessionRequest, VideoChunkHeader,
+    PROTOCOL_VERSION,
 };
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,43 @@ pub enum BackendChoice {
     Synthetic { width: u32, height: u32 },
 }
 
+/// Events the host reports to an embedding UI. The CLI ignores them.
+#[derive(Debug, Clone)]
+pub enum HostEvent {
+    SessionStarted {
+        peer_id: String,
+        name: String,
+        addr: String,
+        permissions: Permissions,
+        session_id: String,
+    },
+    SessionEnded {
+        peer_id: String,
+        name: String,
+        addr: String,
+        reason: String,
+    },
+    Chat {
+        name: String,
+        text: String,
+    },
+    FileReceived {
+        name: String,
+        size: u64,
+        dir: String,
+    },
+    FileFailed {
+        name: String,
+        reason: String,
+    },
+    FileSent {
+        name: String,
+        size: u64,
+    },
+}
+
+pub type HostEventSink = Arc<dyn Fn(HostEvent) + Send + Sync>;
+
 pub struct HostOptions {
     pub identity: Identity,
     pub bind: SocketAddr,
@@ -34,6 +72,13 @@ pub struct HostOptions {
     pub approver: Arc<dyn Approver>,
     pub backend: BackendChoice,
     pub audit: Arc<AuditLog>,
+    /// Optional event sink for a graphical host UI.
+    pub events: Option<HostEventSink>,
+    /// Optional live configuration shared with an embedding UI. When set,
+    /// the host refreshes its policy from this value before each connection
+    /// and writes trust changes back into it, so GUI changes (trust, block,
+    /// policy toggles) apply without restarting the host.
+    pub live_cfg: Option<Arc<Mutex<Config>>>,
 }
 
 struct HostShared {
@@ -45,13 +90,38 @@ struct HostShared {
     backend: BackendChoice,
     identity: Identity,
     app_version: &'static str,
+    events: Option<HostEventSink>,
+    live_cfg: Option<Arc<Mutex<Config>>>,
+}
+
+fn emit(events: &Option<HostEventSink>, ev: HostEvent) {
+    if let Some(sink) = events {
+        sink(ev);
+    }
 }
 
 impl HostShared {
     fn save(&self) {
-        if let Err(e) = self.cfg.save(&self.paths.config_file()) {
+        if let Some(live) = &self.live_cfg {
+            // Only trust/known-device changes are made by the host. Merge
+            // them into the live configuration so UI changes are preserved.
+            let mut g = live.lock().unwrap();
+            g.trusted_devices = self.cfg.trusted_devices.clone();
+            g.known_devices = self.cfg.known_devices.clone();
+            if let Err(e) = g.save(&self.paths.config_file()) {
+                eprintln!("warning: cannot save configuration: {e}");
+            }
+        } else if let Err(e) = self.cfg.save(&self.paths.config_file()) {
             eprintln!("warning: cannot save configuration: {e}");
         }
+    }
+}
+
+fn refresh_cfg(shared: &Arc<Mutex<HostShared>>) {
+    let live = shared.lock().unwrap().live_cfg.clone();
+    if let Some(live) = live {
+        let fresh = live.lock().unwrap().clone();
+        shared.lock().unwrap().cfg = fresh;
     }
 }
 
@@ -95,15 +165,26 @@ pub async fn run_host(
         backend: opts.backend,
         identity: opts.identity,
         app_version: env!("CARGO_PKG_VERSION"),
+        events: opts.events,
+        live_cfg: opts.live_cfg,
     }));
+    // Bound concurrent connections so a flood cannot spawn unbounded tasks and
+    // capture threads. Extra handshakes are refused immediately.
+    let conn_slots = Arc::new(tokio::sync::Semaphore::new(16));
 
     loop {
         tokio::select! {
             _ = &mut shutdown => break,
             incoming = endpoint.endpoint.accept() => {
                 let Some(incoming) = incoming else { break };
+                let Ok(permit) = conn_slots.clone().try_acquire_owned() else {
+                    eprintln!("host: connection limit reached; refusing new connection");
+                    incoming.refuse();
+                    continue;
+                };
                 let shared = shared.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     match tokio::time::timeout(Duration::from_secs(10), incoming).await {
                         Ok(Ok(conn)) => {
                             if let Err(e) = handle_connection(conn, shared).await {
@@ -126,11 +207,15 @@ async fn handle_connection(
     conn: quinn::Connection,
     shared: Arc<Mutex<HostShared>>,
 ) -> Result<(), String> {
+    refresh_cfg(&shared);
     let peer_id = peer_device_id(&conn).ok_or("client certificate has no device identity")?;
     let addr = conn.remote_address();
     let addr_key = addr.to_string();
     let ip = addr.ip();
-    let audit = { shared.lock().unwrap().audit.clone() };
+    let (audit, events) = {
+        let s = shared.lock().unwrap();
+        (s.audit.clone(), s.events.clone())
+    };
 
     let channel = tokio::time::timeout(
         Duration::from_secs(10),
@@ -252,7 +337,7 @@ async fn handle_connection(
             s.cfg.unattended,
         )
     };
-    send_control(
+    let _sent = send_control(
         &send,
         &ControlMessage::ServerHello {
             peer: server_peer.clone(),
@@ -265,7 +350,7 @@ async fn handle_connection(
     .await;
 
     // --- Authentication --------------------------------------------------
-    let decision = {
+    let (decision, was_trusted) = {
         let mut guard = shared.lock().unwrap();
         let s = &mut *guard;
         let approver = s.approver.clone();
@@ -276,17 +361,29 @@ async fn handle_connection(
             audit,
             ..
         } = s;
-        let decision = evaluate(
-            cfg,
-            limiter,
-            &own_id,
-            ip,
-            &peer_id,
-            &peer.name,
-            &addr_key,
-            &auth,
-            approver.as_ref(),
-        );
+        let was_trusted = cfg.is_trusted(&peer_id, unix_now()).is_some();
+        // The approver waits for a local user answer through a blocking
+        // channel. On a multi-threaded runtime, tell Tokio that this worker
+        // blocks so I/O driver tasks keep running while the prompt is shown.
+        let mut run = || {
+            evaluate(
+                cfg,
+                limiter,
+                &own_id,
+                ip,
+                &peer_id,
+                &peer.name,
+                &addr_key,
+                &auth,
+                approver.as_ref(),
+            )
+        };
+        let decision = match tokio::runtime::Handle::try_current() {
+            Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(&mut run)
+            }
+            _ => run(),
+        };
         match &decision {
             AuthDecision::Grant {
                 paired_now,
@@ -316,8 +413,10 @@ async fn handle_connection(
             }
         }
         s.save();
-        decision
+        (decision, was_trusted)
     };
+    // Pick up trust/known-device updates made by the evaluation above.
+    refresh_cfg(&shared);
 
     // Extract peer name for history on rejection too.
     let start_time = Instant::now();
@@ -417,6 +516,16 @@ async fn handle_connection(
         },
     )
     .await;
+    emit(
+        &events,
+        HostEvent::SessionStarted {
+            peer_id: peer_id.clone(),
+            name: peer.name.clone(),
+            addr: addr_key.clone(),
+            permissions: granted,
+            session_id: session_id.clone(),
+        },
+    );
 
     // --- Start capture thread --------------------------------------------
     let stop = Arc::new(AtomicBool::new(false));
@@ -449,7 +558,7 @@ async fn handle_connection(
     // --- Control loop ----------------------------------------------------
     let input = &mut *platform.input;
     let mut clipboard = platform.clipboard;
-    let mut clipboard_allowed =
+    let clipboard_allowed =
         granted.contains(Permissions::CLIPBOARD) && shared.lock().unwrap().cfg.clipboard_sync;
     let mut last_clipboard: Option<String> =
         clipboard.as_mut().and_then(|c| c.get_text().ok().flatten());
@@ -458,9 +567,33 @@ async fn handle_connection(
 
     let mut clip_tick = tokio::time::interval(Duration::from_millis(600));
     clip_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Re-check the live configuration so that blocking a device or revoking
+    // its trust ends an active session promptly.
+    let mut policy_tick = tokio::time::interval(Duration::from_millis(600));
+    policy_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
+            _ = policy_tick.tick() => {
+                let live = shared.lock().unwrap().live_cfg.clone();
+                if let Some(live) = live {
+                    let (blocked, still_trusted) = {
+                        let c = live.lock().unwrap();
+                        (
+                            c.is_blocked(&peer_id),
+                            c.is_trusted(&peer_id, unix_now()).is_some(),
+                        )
+                    };
+                    if blocked {
+                        end_reason = "blocked by host".into();
+                        break;
+                    }
+                    if was_trusted && !still_trusted {
+                        end_reason = "trust revoked by host".into();
+                        break;
+                    }
+                }
+            }
             _ = clip_tick.tick(), if clipboard_allowed => {
                 if let Some(clip) = clipboard.as_mut() {
                     if let Ok(Some(text)) = clip.get_text() {
@@ -520,7 +653,9 @@ async fn handle_connection(
                         }
                     }
                     ControlMessage::Chat { text } => {
-                        println!("\n[chat from {}]: {}\n", peer.name, text.lines().take(50).collect::<Vec<_>>().join(" "));
+                        let flat: String = text.lines().take(50).collect::<Vec<_>>().join(" ");
+                        println!("\n[chat from {}]: {}\n", peer.name, flat);
+                        emit(&events, HostEvent::Chat { name: peer.name.clone(), text: flat });
                     }
                     ControlMessage::SelectMonitor { id } => {
                         if let Some(m) = monitors.iter().find(|m| m.id == id).cloned() {
@@ -580,6 +715,8 @@ async fn handle_connection(
                                         let conn2 = conn.clone();
                                         let send2 = send.clone();
                                         let audit2 = audit.clone();
+                                        let events2 = events.clone();
+                                        let name2 = name.clone();
                                         let pid = peer_id.clone();
                                         let pname = peer.name.clone();
                                         let akey = addr_key.clone();
@@ -589,10 +726,16 @@ async fn handle_connection(
                                                 Ok(path) => {
                                                     audit2.security("file_received", Some(&pid), Some(&pname), Some(&akey), Some(&format!("size={size}")));
                                                     eprintln!("host: file saved to {}", path.display());
+                                                    emit(&events2, HostEvent::FileReceived {
+                                                        name: name2.clone(),
+                                                        size,
+                                                        dir: path.parent().map(|p| p.display().to_string()).unwrap_or_default(),
+                                                    });
                                                     (true, None)
                                                 }
                                                 Err(e) => {
                                                     audit2.security("file_receive_failed", Some(&pid), Some(&pname), Some(&akey), Some(e));
+                                                    emit(&events2, HostEvent::FileFailed { name: name2.clone(), reason: e.clone() });
                                                     (false, Some(e.clone()))
                                                 }
                                             };
@@ -606,11 +749,107 @@ async fn handle_connection(
                             }
                         }
                     }
+                    ControlMessage::FileListRequest { transfer_id } => {
+                        let allowed = granted.contains(Permissions::FILE_TRANSFER)
+                            && shared.lock().unwrap().cfg.file_transfer_enabled;
+                        if !allowed {
+                            send_control(&send, &ControlMessage::FileReject {
+                                transfer_id,
+                                reason: "permission_denied".into(),
+                            })
+                            .await;
+                        } else {
+                            let dir = {
+                                let s = shared.lock().unwrap();
+                                share_dir_for(&s.cfg, &s.paths)
+                            };
+                            let entries = tokio::task::spawn_blocking(move || list_share(&dir))
+                                .await
+                                .unwrap_or_default();
+                            let _ = send_control(&send, &ControlMessage::FileList { transfer_id, entries }).await;
+                        }
+                    }
+                    ControlMessage::FileGet { transfer_id, name } => {
+                        let allowed = granted.contains(Permissions::FILE_TRANSFER)
+                            && shared.lock().unwrap().cfg.file_transfer_enabled;
+                        if !allowed {
+                            send_control(&send, &ControlMessage::FileReject {
+                                transfer_id,
+                                reason: "permission_denied".into(),
+                            })
+                            .await;
+                        } else {
+                            let dir = {
+                                let s = shared.lock().unwrap();
+                                share_dir_for(&s.cfg, &s.paths)
+                            };
+                            match resolve_shared_file(&dir, &name) {
+                                Err(reason) => {
+                                    send_control(&send, &ControlMessage::FileReject { transfer_id, reason }).await;
+                                }
+                                Ok(path) => {
+                                    let hashed = tokio::task::spawn_blocking(move || {
+                                        crate::files::sha256_file(&path).map(|(size, sha)| (path, size, sha))
+                                    })
+                                    .await
+                                    .unwrap_or_else(|e| Err(crate::files::FileError::Io(std::io::Error::other(e))));
+                                    match hashed {
+                                        Ok((path, size, sha256)) => {
+                                            if send_control(&send, &ControlMessage::FileGetOffer {
+                                                transfer_id,
+                                                name: name.clone(),
+                                                size,
+                                                sha256,
+                                            })
+                                            .await
+                                            {
+                                                let conn2 = conn.clone();
+                                                let audit2 = audit.clone();
+                                                let events2 = events.clone();
+                                                let pid = peer_id.clone();
+                                                let pname = peer.name.clone();
+                                                let akey = addr_key.clone();
+                                                let fname = name.clone();
+                                                tokio::spawn(async move {
+                                                    let res: Result<(), String> = async {
+                                                        let mut uni = conn2.open_uni().await.map_err(|e| e.to_string())?;
+                                                        let mut file = tokio::fs::File::open(&path).await.map_err(|e| e.to_string())?;
+                                                        tokio::io::copy(&mut file, &mut uni).await.map_err(|e| e.to_string())?;
+                                                        uni.finish().map_err(|e| e.to_string())?;
+                                                        tokio::time::sleep(Duration::from_millis(50)).await;
+                                                        Ok(())
+                                                    }
+                                                    .await;
+                                                    match res {
+                                                        Ok(()) => {
+                                                            audit2.security("file_sent", Some(&pid), Some(&pname), Some(&akey), Some(&format!("size={size}")));
+                                                            emit(&events2, HostEvent::FileSent { name: fname, size });
+                                                        }
+                                                        Err(e) => {
+                                                            audit2.security("file_send_failed", Some(&pid), Some(&pname), Some(&akey), Some(&e));
+                                                            emit(&events2, HostEvent::FileFailed { name: fname, reason: e });
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        }
+                                        Err(e) => {
+                                            send_control(&send, &ControlMessage::FileReject {
+                                                transfer_id,
+                                                reason: format!("cannot read file: {e}"),
+                                            })
+                                            .await;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     ControlMessage::EndSession { reason } => {
                         end_reason = reason.unwrap_or_else(|| "ended by controller".into());
                         break;
                     }
-                    ControlMessage::Hello { .. } | ControlMessage::ServerHello { .. } | ControlMessage::AuthResult { .. } | ControlMessage::SessionStarted { .. } | ControlMessage::ClipboardData { .. } | ControlMessage::Stats { .. } | ControlMessage::SessionEnded { .. } | ControlMessage::Error { .. } | ControlMessage::FileAccept { .. } | ControlMessage::FileReject { .. } | ControlMessage::FileDone { .. } | ControlMessage::PairRequest { .. } | ControlMessage::PairResult { .. } => {
+                    ControlMessage::Hello { .. } | ControlMessage::ServerHello { .. } | ControlMessage::AuthResult { .. } | ControlMessage::SessionStarted { .. } | ControlMessage::ClipboardData { .. } | ControlMessage::Stats { .. } | ControlMessage::SessionEnded { .. } | ControlMessage::Error { .. } | ControlMessage::FileAccept { .. } | ControlMessage::FileReject { .. } | ControlMessage::FileDone { .. } | ControlMessage::FileList { .. } | ControlMessage::FileGetOffer { .. } | ControlMessage::PairRequest { .. } | ControlMessage::PairResult { .. } => {
                         // Messages that are not valid from a controller, or that the
                         // host never receives. Ignore unknown direction messages.
                     }
@@ -647,6 +886,15 @@ async fn handle_connection(
         outcome: "connected".into(),
         duration_secs: start_time.elapsed().as_secs(),
     });
+    emit(
+        &events,
+        HostEvent::SessionEnded {
+            peer_id: peer_id.clone(),
+            name: peer.name.clone(),
+            addr: addr_key.clone(),
+            reason: end_reason.clone(),
+        },
+    );
     close_gracefully(&conn).await;
     Ok(())
 }
@@ -751,18 +999,22 @@ fn apply_input(
             if !granted.contains(Permissions::KEYBOARD) {
                 return Some("permission_denied");
             }
-            // Text injection is implemented by mapping printable ASCII to key
-            // events; non-ASCII text is not supported by the XTest/Win32 key
-            // path in this version.
-            for ch in text.chars().take(1024) {
-                if let Some((key, shift)) = crate::textmap::ascii_to_key(ch) {
-                    if shift {
-                        let _ = input.key(lrd_proto::Key::ShiftLeft, true);
-                    }
-                    let _ = input.key(key, true);
-                    let _ = input.key(key, false);
-                    if shift {
-                        let _ = input.key(lrd_proto::Key::ShiftLeft, false);
+            // The platform backend injects Unicode text directly (X11 dynamic
+            // keysym remapping, Windows KEYEVENTF_UNICODE). Text is capped so a
+            // single message cannot flood the input queue.
+            let capped: String = text.chars().take(1024).collect();
+            if input.text(&capped).is_err() {
+                // Fallback for backends without direct text injection.
+                for ch in capped.chars() {
+                    if let Some((key, shift)) = crate::textmap::ascii_to_key(ch) {
+                        if shift {
+                            let _ = input.key(lrd_proto::Key::ShiftLeft, true);
+                        }
+                        let _ = input.key(key, true);
+                        let _ = input.key(key, false);
+                        if shift {
+                            let _ = input.key(lrd_proto::Key::ShiftLeft, false);
+                        }
                     }
                 }
             }
@@ -851,7 +1103,7 @@ fn capture_loop(
             }
             Err(e) => {
                 consecutive_errors += 1;
-                if consecutive_errors == 1 || consecutive_errors % 20 == 0 {
+                if consecutive_errors == 1 || consecutive_errors.is_multiple_of(20) {
                     eprintln!("host: capture error: {e}");
                 }
                 differ.reset();
@@ -904,7 +1156,7 @@ fn capture_loop(
             let sent = sent_chunks.max(1);
             let drop_ratio = dropped_chunks as f64 / sent as f64;
             let actual_kbps =
-                (bytes_window as f64 * 8.0 / 1000.0) / last_adapt.elapsed().as_secs_f64() as f64;
+                (bytes_window as f64 * 8.0 / 1000.0) / last_adapt.elapsed().as_secs_f64();
             let over_budget = actual_kbps > bitrate_cap as f64;
             if drop_ratio > 0.02 || over_budget {
                 quality = quality.saturating_sub(10).max(30);
@@ -936,6 +1188,65 @@ fn capture_loop(
             last_adapt = Instant::now();
         }
     }
+}
+
+fn share_dir_for(cfg: &Config, paths: &Paths) -> std::path::PathBuf {
+    cfg.share_dir
+        .as_ref()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| paths.share_dir())
+}
+
+fn list_share(dir: &std::path::Path) -> Vec<RemoteFileEntry> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for ent in rd.flatten().take(2000) {
+        let Ok(ft) = ent.file_type() else { continue };
+        if !ft.is_file() {
+            continue;
+        }
+        let name = ent.file_name().to_string_lossy().to_string();
+        if crate::files::sanitize_file_name(&name).is_err() {
+            continue;
+        }
+        let Ok(meta) = ent.metadata() else { continue };
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        out.push(RemoteFileEntry {
+            name,
+            size: meta.len(),
+            modified,
+        });
+        if out.len() >= 500 {
+            break;
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Resolve a requested share file name to a path inside `dir`. Rejects
+/// traversal, absolute paths, reserved names and anything that is not a
+/// regular file after canonicalization.
+fn resolve_shared_file(dir: &std::path::Path, name: &str) -> Result<std::path::PathBuf, String> {
+    let safe = crate::files::sanitize_file_name(name).map_err(|e| e.to_string())?;
+    let canonical_dir =
+        std::fs::canonicalize(dir).map_err(|_| "share folder is not available".to_string())?;
+    let candidate = canonical_dir.join(&safe);
+    let canonical = std::fs::canonicalize(&candidate).map_err(|_| "file_not_found".to_string())?;
+    if !canonical.starts_with(&canonical_dir) {
+        return Err("invalid_name".into());
+    }
+    if !canonical.is_file() {
+        return Err("not_a_file".into());
+    }
+    Ok(canonical)
 }
 
 /// Pairing code a controller must enter to pair with this device.

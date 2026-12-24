@@ -1,0 +1,433 @@
+// Reusable design-system components.
+
+import { Theme, Icons } from "theme.slint";
+import { Slider } from "std-widgets.slint";
+
+export component AppButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> show-icon: false;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> quiet: false;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <length> btn-width: 124px;
+    in property <length> btn-height: 38px;
+    callback clicked();
+
+    width: btn-width;
+    height: btn-height;
+    border-radius: 9px;
+    background: root.primary ? (ta.has-hover ? Theme.accent_hover : Theme.accent)
+        : root.danger ? (ta.has-hover ? #b91c1c : (Theme.dark ? #dc2626 : #dc2626))
+        : root.active ? Theme.accent_soft
+        : root.quiet ? (ta.has-hover ? Theme.surface3 : transparent)
+        : (ta.has-hover ? Theme.surface3 : Theme.surface2);
+    border-width: root.primary || root.danger || root.quiet ? 0px : 1px;
+    border-color: root.active ? Theme.accent : Theme.border;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    ta := TouchArea {
+        x: 0; y: 0; width: 100%; height: 100%;
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 7px;
+        alignment: LayoutAlignment.center;
+        cross-axis-alignment: CrossAxisAlignment.center;
+        if root.show-icon : Image {
+            layout-order: Theme.rtl ? 1 : 0;
+            source: root.icon;
+            width: 17px;
+            height: 17px;
+        }
+        Text {
+            layout-order: Theme.rtl ? 0 : 1;
+            text: root.label;
+            color: root.primary || root.danger ? #ffffff : (root.active ? Theme.accent_text : (root.quiet ? Theme.dim : Theme.text));
+            font-size: 13px;
+            font-weight: 600;
+            font-family: Theme.font;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> tip: "";
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <length> size: 36px;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: 9px;
+    background: ta.has-hover ? (root.danger ? Theme.danger_soft : Theme.surface3) : (root.active ? Theme.accent_soft : transparent);
+    opacity: root.enabled ? 1.0 : 0.4;
+
+    ta := TouchArea {
+        x: 0; y: 0; width: 100%; height: 100%;
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Image {
+        source: root.icon;
+        width: 18px;
+        height: 18px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+export component Card inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <length> pad: 20px;
+
+    horizontal-stretch: 1;
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    card-layout := VerticalLayout {
+        padding: root.pad;
+        spacing: 12px;
+        if root.title != "" : Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 700;
+            font-family: Theme.font;
+            horizontal-alignment: Theme.rtl ? right : left;
+        }
+        if root.subtitle != "" : Text {
+            text: root.subtitle;
+            color: Theme.dim;
+            font-size: 12.5px;
+            font-family: Theme.font;
+            wrap: word-wrap;
+            horizontal-alignment: Theme.rtl ? right : left;
+        }
+        @children
+    }
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    width: 42px;
+    height: 24px;
+    border-radius: 12px;
+    background: root.checked ? Theme.accent : (Theme.dark ? #2a3a5c : #cbd5e1);
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    ta := TouchArea {
+        x: 0; y: 0; width: 100%; height: 100%;
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        y: 3px;
+        x: root.checked ? (Theme.rtl ? 3px : parent.width - self.width - 3px) : (Theme.rtl ? parent.width - self.width - 3px : 3px);
+        background: #ffffff;
+        animate x { duration: 120ms; easing: ease-in-out; }
+    }
+}
+
+export component TextField inherits Rectangle {
+    in property <string> label;
+    in-out property <string> value;
+    in property <string> placeholder;
+    in property <bool> secret: false;
+    in property <bool> enabled: true;
+    callback edited(string);
+    callback submitted(string);
+
+    height: 40px;
+    width: 100%;
+    border-radius: 9px;
+    background: Theme.dark ? #0c1526 : #f8fafc;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    opacity: root.enabled ? 1.0 : 0.5;
+
+    if root.value == "" && root.placeholder != "" : Text {
+        x: 12px;
+        y: 0px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.faint;
+        font-size: 13.5px;
+        font-family: Theme.font;
+        vertical-alignment: center;
+        horizontal-alignment: Theme.rtl ? right : left;
+        overflow: elide;
+    }
+    input := TextInput {
+        x: 12px;
+        y: 0px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.value;
+        font-size: 13.5px;
+        font-family: Theme.font;
+        color: Theme.text;
+        single-line: true;
+        enabled: root.enabled;
+        input-type: root.secret ? InputType.password : InputType.text;
+        horizontal-alignment: Theme.rtl ? right : left;
+        edited => {
+            root.value = input.text;
+            root.edited(input.text);
+        }
+        accepted => { root.submitted(input.text); }
+    }
+}
+
+export component FieldLabel inherits Text {
+    color: Theme.dim;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: Theme.font;
+    horizontal-alignment: Theme.rtl ? right : left;
+}
+
+export component Pill inherits Rectangle {
+    in property <string> label;
+    in property <color> tone: Theme.accent_text;
+    in property <color> bg: Theme.accent_soft;
+    height: 22px;
+    width: t.preferred-width + 18px;
+    border-radius: 11px;
+    background: root.bg;
+    t := Text {
+        text: root.label;
+        color: root.tone;
+        font-size: 11px;
+        font-weight: 600;
+        font-family: Theme.font;
+        horizontal-alignment: TextHorizontalAlignment.center;
+        vertical-alignment: TextVerticalAlignment.center;
+        width: parent.width - 18px;
+        height: parent.height;
+        x: 9px;
+    }
+}
+
+export component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> selected: false;
+    in property <string> badge: "";
+    callback clicked();
+
+    height: 42px;
+    width: 100%;
+    border-radius: 10px;
+    background: root.selected ? Theme.accent : (ta.has-hover ? Theme.surface2 : transparent);
+
+    ta := TouchArea {
+        x: 0; y: 0; width: 100%; height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 11px;
+        alignment: LayoutAlignment.start;
+        cross-axis-alignment: CrossAxisAlignment.center;
+        Image {
+            layout-order: Theme.rtl ? 2 : 0;
+            source: root.icon;
+            width: 19px;
+            height: 19px;
+        }
+        Text {
+            layout-order: Theme.rtl ? 1 : 1;
+            text: root.label;
+            color: root.selected ? #ffffff : Theme.text;
+            font-size: 13.5px;
+            font-weight: root.selected ? 700 : 500;
+            font-family: Theme.font;
+            vertical-alignment: center;
+        }
+        if root.badge != "" : Rectangle {
+            layout-order: Theme.rtl ? 0 : 2;
+            height: 20px;
+            width: self.preferred-width;
+            border-radius: 10px;
+            background: root.selected ? #ffffff33 : Theme.accent_soft;
+            Text {
+                text: root.badge;
+                color: root.selected ? #ffffff : Theme.accent_text;
+                font-size: 11px;
+                font-family: Theme.font;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: parent.width - 14px;
+                height: parent.height;
+                x: 7px;
+            }
+        }
+    }
+}
+
+export component StatCard inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> hint;
+    in property <color> dot: Theme.dim;
+
+    horizontal-stretch: 1;
+    preferred-width: 200px;
+    height: 96px;
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 7px;
+            alignment: LayoutAlignment.start;
+            cross-axis-alignment: CrossAxisAlignment.center;
+            Rectangle {
+                layout-order: Theme.rtl ? 1 : 0;
+                width: 8px; height: 8px; border-radius: 4px;
+                background: root.dot;
+            }
+            Text {
+                layout-order: Theme.rtl ? 0 : 1;
+                text: root.label;
+                color: Theme.dim;
+                font-size: 12px;
+                font-weight: 600;
+                font-family: Theme.font;
+            }
+        }
+        Text {
+            text: root.value;
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 700;
+            font-family: Theme.font;
+            horizontal-alignment: Theme.rtl ? right : left;
+            overflow: elide;
+        }
+        if root.hint != "" : Text {
+            text: root.hint;
+            color: Theme.faint;
+            font-size: 11.5px;
+            font-family: Theme.font;
+            horizontal-alignment: Theme.rtl ? right : left;
+            overflow: elide;
+        }
+    }
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    width: 100%;
+    background: Theme.border;
+}
+
+export component SectionTitle inherits Text {
+    color: Theme.text;
+    font-size: 13px;
+    font-weight: 700;
+    font-family: Theme.font;
+    horizontal-alignment: Theme.rtl ? right : left;
+}
+
+export component Hint inherits Text {
+    color: Theme.dim;
+    font-size: 12.5px;
+    font-family: Theme.font;
+    wrap: word-wrap;
+    horizontal-alignment: Theme.rtl ? right : left;
+}
+
+export component ProgressBar inherits Rectangle {
+    in property <float> progress: 0;
+    height: 6px;
+    width: 100%;
+    border-radius: 3px;
+    background: Theme.surface3;
+    Rectangle {
+        height: parent.height;
+        border-radius: 3px;
+        background: Theme.accent;
+        width: parent.width * clamp(root.progress, 0.0, 1.0);
+        x: Theme.rtl ? parent.width - self.width : 0px;
+    }
+}
+
+export component SliderRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value-text;
+    in-out property <int> value;
+    in property <int> min: 0;
+    in property <int> max: 100;
+    in property <int> step: 1;
+    callback changed(int);
+
+    height: 58px;
+    width: 100%;
+    VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            alignment: LayoutAlignment.space-between;
+            spacing: 8px;
+            Text {
+                layout-order: Theme.rtl ? 1 : 0;
+                text: root.label;
+                color: Theme.text;
+                font-size: 13px;
+                font-family: Theme.font;
+            }
+            Text {
+                layout-order: Theme.rtl ? 0 : 1;
+                text: root.value-text;
+                color: Theme.dim;
+                font-size: 12.5px;
+                font-weight: 600;
+                font-family: Theme.font;
+            }
+        }
+        Slider {
+            width: 100%;
+            minimum: root.min;
+            maximum: root.max;
+            step: root.step;
+            value: root.value;
+            changed(v) => {
+                root.value = round(v);
+                root.changed(root.value);
+            }
+        }
+    }
+}

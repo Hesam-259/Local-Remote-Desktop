@@ -30,3 +30,10 @@ the rename cost is small because identifiers are centralised in `Cargo.toml`,
 4. Documentation references and packaging scripts.
 5. Windows application identifier / Linux desktop entry names when installers
    are added.
+
+
+## 0.2.0 note
+
+Product name remains **Local Remote Desktop**, identifier `lrd`/`lrdd` and
+graphical binary `lrd-desktop` (package `lrd-gui`). The rename checklist above
+still applies if the product is renamed later.

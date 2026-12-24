@@ -98,7 +98,7 @@ pub fn decode_mjpeg(data: &[u8]) -> Result<RawFrame, CodecError> {
     let n = (w * h) as usize;
     let rgba = if pixels.len() == n * 3 {
         let mut v = Vec::with_capacity(n * 4);
-        for px in pixels.chunks_exact(3) {
+        for px in pixels.as_chunks::<3>().0 {
             v.extend_from_slice(&[px[0], px[1], px[2], 255]);
         }
         v
@@ -183,7 +183,7 @@ impl FrameDiffer {
             let start = y * frame.stride;
             let row = &frame.data[start..start + (frame.width as usize) * 4];
             // Sample every 2nd pixel for speed; desktop changes hit multiple pixels.
-            for px in row.chunks_exact(8) {
+            for px in row.as_chunks::<8>().0 {
                 for &b in px {
                     h ^= b as u64;
                     h = h.wrapping_mul(0x100000001b3);
@@ -232,7 +232,13 @@ mod tests {
         assert_eq!(dec.data.len(), 64 * 48 * 4);
         // Lossy codec: check average error is small.
         let mut total = 0u64;
-        for (a, b) in frame.data.chunks_exact(4).zip(dec.data.chunks_exact(4)) {
+        for (a, b) in frame
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dec.data.as_chunks::<4>().0)
+        {
             for c in 0..3 {
                 total += (a[c] as i32 - b[c] as i32).unsigned_abs() as u64;
             }

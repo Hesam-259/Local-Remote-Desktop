@@ -12,7 +12,8 @@ no telemetry, no internet at runtime. Binary names: `lrdd` (host agent) and
 
 - Rust workspace, one crate per concern (`crates/*`). Dependency direction:
   `lrd-proto` → `lrd-crypto` / `lrd-codec` / `lrd-platform` / `lrd-net` →
-  `lrd-core` → binaries `lrdd`, `lrd`.
+  `lrd-core` → `lrd-gui` (`lrd-desktop`), `lrdd`, `lrd`.
+- Primary UI is the Slint desktop application `lrd-desktop` (`crates/lrd-gui`).
 - Transport: QUIC (`quinn` 0.11) over TLS 1.3 (`rustls` 0.23, `ring` provider),
   ALPN `lrd/1`, mutual authentication with self-signed Ed25519 certificates.
   Device ID = lowercase hex SHA-256 of the SPKI DER; the same key signs the
@@ -53,7 +54,7 @@ Detailed docs: `ARCHITECTURE.md`, `NETWORKING.md`, `SECURITY.md`,
 
 ```bash
 cargo build --workspace
-cargo test --workspace          # 54 tests: unit + loopback integration + CLI
+cargo test --workspace          # 75 tests: unit + loopback integration + CLI + GUI smoke (needs display)
 cargo check -p lrd-platform --target x86_64-pc-windows-msvc   # Windows type check
 ```
 
@@ -99,16 +100,18 @@ development headers are needed (pure-Rust `x11rb`). See `BUILD.md`.
   build a portable zip and an Inno Setup installer. **These scripts have not
   been executed yet** — verify them on real machines before shipping and then
   update `INSTALLATION.md`.
-- CI (`.github/workflows/ci.yml`) runs fmt check, clippy (non-blocking style
-  lints), tests on Linux, and a Windows build.
+- CI (`.github/workflows/ci.yml`) runs fmt check, clippy `-D warnings`, tests
+  under Xvfb, `.deb`/AppImage builds on Linux, and build/tests/portable ZIP/
+  Inno Setup on Windows.
 - Git: work on a feature branch, commit logically, never commit `target/`,
   secrets or config files. Push via the connected repository tooling.
 
-## Current gaps to pick up next
+## Current gaps to pick up next (0.2.0)
 
-1. Graphical UI (Slint is the recommended candidate) rendering the CLI features
-   and the en/fa strings with RTL layout.
-2. Real hardware verification of X11 capture/input and Windows capture/input.
-3. Wayland portal + PipeWire backend, X11 clipboard, audio, H.264 hardware
-   codecs, automatic reconnection, OS keyring/DPAPI key protection.
-4. Installer/package scripts executed on real Windows 10/11, Mint, Ubuntu.
+1. Real hardware verification of X11 capture/input/clipboard and Windows
+   capture/input; two-machine LAN and reconnect tests.
+2. Wayland portal + PipeWire backend, audio streaming, H.264 hardware codecs,
+   Linux Secret Service keyring, hotkey/notification settings.
+3. Installer/package scripts executed on real Windows 10/11, Mint, Ubuntu
+   (`.deb` built and smoke-tested in the development environment only).
+4. Signed release artifacts and a recorded `cargo audit` run.

@@ -7,7 +7,10 @@
 //! injection (no display server is available in CI).
 
 use lrd_core::auth::{ApprovalRequest, Approver, RateLimiter};
-use lrd_core::client::{connect, send_file, ClientEvent, ClientSession, ConnectParams, Recording};
+use lrd_core::client::{
+    connect, download_file, list_remote_files, send_file, ClientEvent, ClientSession,
+    ConnectParams, Recording,
+};
 use lrd_core::config::{unix_now, Config, Paths};
 use lrd_core::host::{run_host, BackendChoice, HostOptions};
 use lrd_core::log::AuditLog;
@@ -43,11 +46,13 @@ struct HostHandle {
     addr: SocketAddr,
     id: String,
     dir: PathBuf,
+    live: Arc<std::sync::Mutex<Config>>,
     shutdown: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<Result<(), String>>>,
 }
 
 impl HostHandle {
+    #[allow(dead_code)]
     fn paths(&self) -> Paths {
         Paths {
             config_dir: self.dir.clone(),
@@ -81,13 +86,16 @@ async fn start_host(
     let port = free_udp_port();
     let identity = Identity::generate();
     let id = identity.device_id();
-    let mut cfg = Config::default();
-    cfg.device_name = format!("Host {tag}");
-    cfg.port = port;
-    cfg.max_fps = 60;
-    cfg.max_bitrate_kbps = 20_000;
-    cfg.jpeg_quality = 70;
+    let mut cfg = Config {
+        device_name: format!("Host {tag}"),
+        port,
+        max_fps: 60,
+        max_bitrate_kbps: 20_000,
+        jpeg_quality: 70,
+        ..Config::default()
+    };
     configure(&mut cfg);
+    let live = Arc::new(std::sync::Mutex::new(cfg.clone()));
     let paths = Paths {
         config_dir: dir.clone(),
         data_dir: dir.join("data"),
@@ -111,6 +119,8 @@ async fn start_host(
                 height: 120,
             },
             audit,
+            events: None,
+            live_cfg: Some(live.clone()),
         },
         rx,
     ));
@@ -120,6 +130,7 @@ async fn start_host(
         addr: bind,
         id,
         dir,
+        live,
         shutdown: Some(tx),
         task: Some(task),
     }
@@ -683,10 +694,9 @@ async fn clipboard_and_file_transfer() {
     while tokio::time::Instant::now() < deadline {
         match tokio::time::timeout_at(deadline, session.next_event()).await {
             Ok(Ok(Some(ClientEvent::Message(ControlMessage::FileReject {
-                transfer_id, ..
-            }))))
-                if transfer_id == 777 =>
-            {
+                transfer_id: 777,
+                ..
+            })))) => {
                 rejected = true;
                 break;
             }
@@ -773,7 +783,7 @@ async fn spoofed_device_identity_in_hello_is_rejected() {
     .unwrap();
     let mut buf = vec![0u8; 4096];
     let n = recv.read(&mut buf).await.unwrap().unwrap_or(0);
-    let msg = ControlMessage::decode(&buf[..n].trim_ascii_end()).expect("error message");
+    let msg = ControlMessage::decode(buf[..n].trim_ascii_end()).expect("error message");
     match msg {
         ControlMessage::Error { code, .. } => assert_eq!(code, "identity_mismatch"),
         other => panic!("expected identity_mismatch, got {other:?}"),
@@ -821,6 +831,108 @@ async fn recording_captures_jpeg_frames() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_file_list_and_download_from_share_folder() {
+    let share = temp_dir("share-src");
+    let outside = temp_dir("share-outside");
+    std::fs::write(share.join("notes.txt"), b"hello from the host share").unwrap();
+    std::fs::write(share.join("داده.bin"), vec![7u8; 10_000]).unwrap();
+    std::fs::write(outside.join("secret.txt"), b"must not leak").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.join("secret.txt"), share.join("link.txt")).unwrap();
+    let share_for_host = share.clone();
+    let host = start_host(
+        "share",
+        move |cfg| {
+            cfg.share_dir = Some(share_for_host.display().to_string());
+        },
+        Arc::new(lrd_core::auth::AllowAll),
+    )
+    .await;
+    let client_id = Identity::generate();
+    let mut session = connect(client_params(
+        &client_id,
+        host.addr,
+        AuthRequest::Approval,
+        Permissions::REMOTE_CONTROL.union(Permissions::FILE_TRANSFER),
+    ))
+    .await
+    .expect("connect");
+
+    let entries = list_remote_files(&mut session).await.expect("list");
+    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    assert!(names.contains(&"notes.txt"), "entries={names:?}");
+    assert!(names.contains(&"داده.bin"));
+    #[cfg(unix)]
+    assert!(!names.contains(&"link.txt"), "symlinks must not be listed");
+    let notes = entries.iter().find(|e| e.name == "notes.txt").unwrap();
+    assert_eq!(notes.size, 25);
+
+    let dest = temp_dir("downloads");
+    let progress_calls = std::sync::atomic::AtomicU32::new(0);
+    let mut progress = |written: u64, total: u64| {
+        assert!(written <= total);
+        progress_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    };
+    let path = download_file(&mut session, "داده.bin", &dest, &mut progress)
+        .await
+        .expect("download");
+    assert_eq!(std::fs::read(&path).unwrap(), vec![7u8; 10_000]);
+    let after_first = progress_calls.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(after_first >= 2, "progress callback must report progress");
+
+    // A second download never overwrites the first.
+    let path2 = download_file(&mut session, "داده.bin", &dest, &mut progress)
+        .await
+        .expect("second download");
+    assert_ne!(path, path2);
+    assert_eq!(std::fs::read(&path2).unwrap().len(), 10_000);
+
+    // Traversal and symlink escapes are rejected by the host.
+    assert!(
+        download_file(&mut session, "../outside.txt", &dest, &mut progress)
+            .await
+            .is_err()
+    );
+    #[cfg(unix)]
+    assert!(
+        download_file(&mut session, "link.txt", &dest, &mut progress)
+            .await
+            .is_err()
+    );
+    assert!(!dest.join("secret.txt").exists());
+    assert!(progress_calls.load(std::sync::atomic::Ordering::Relaxed) >= after_first);
+
+    session.end_session(None).await.unwrap();
+    host.stop().await;
+    let _ = std::fs::remove_dir_all(&share);
+    let _ = std::fs::remove_dir_all(&outside);
+    let _ = std::fs::remove_dir_all(&dest);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_listing_requires_file_transfer_permission() {
+    let host = start_host("share-perm", |_| {}, Arc::new(lrd_core::auth::AllowAll)).await;
+    let client_id = Identity::generate();
+    let mut session = connect(client_params(
+        &client_id,
+        host.addr,
+        AuthRequest::Approval,
+        Permissions::VIEW,
+    ))
+    .await
+    .expect("connect");
+    assert!(list_remote_files(&mut session).await.is_err());
+    let dest = temp_dir("downloads-denied");
+    let mut progress = |_: u64, _: u64| {};
+    assert!(download_file(&mut session, "x.txt", &dest, &mut progress)
+        .await
+        .is_err());
+    session.end_session(None).await.unwrap();
+    host.stop().await;
+    let _ = std::fs::remove_dir_all(&dest);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn discovery_finds_running_service() {
     let service_id = Identity::generate();
     let own_id = Identity::generate();
@@ -860,4 +972,51 @@ fn rate_limiter_unit() {
         rl.record_failure(ip);
     }
     assert!(rl.check(ip).is_err());
+}
+
+/// Blocking a device in the live configuration must end its active session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blocking_device_ends_active_session() {
+    let host = start_host("blocklive", |_| {}, Arc::new(lrd_core::auth::AllowAll)).await;
+    let controller = Identity::generate();
+    let cid = controller.device_id();
+    let mut session = connect(client_params(
+        &controller,
+        host.addr,
+        AuthRequest::Approval,
+        Permissions::REMOTE_CONTROL,
+    ))
+    .await
+    .expect("connect");
+
+    // Let the session get going, then block the controller device.
+    let _ = collect_frames(&mut session, 1, Duration::from_secs(5)).await;
+    {
+        let mut cfg = host.live.lock().unwrap();
+        cfg.block(&cid, "Test Controller", unix_now());
+    }
+
+    // The host policy check runs every 600 ms; the session must end soon.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut ended = false;
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline, session.next_event()).await {
+            Ok(Ok(Some(ClientEvent::Message(ControlMessage::SessionEnded { reason, .. })))) => {
+                assert_eq!(reason, "blocked by host");
+                ended = true;
+                break;
+            }
+            Ok(Ok(Some(_))) => continue,
+            Ok(Ok(None)) | Ok(Err(_)) => {
+                ended = true;
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(
+        ended,
+        "active session was not ended after the device was blocked"
+    );
+    host.stop().await;
 }

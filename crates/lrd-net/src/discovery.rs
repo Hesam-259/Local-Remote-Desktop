@@ -9,12 +9,12 @@
 
 use lrd_crypto::{device_id_matches_pubkey, parse_public_key, verify_signature, Identity};
 use lrd_proto::{
-    Codec, DiscoveryKind, DiscoveryPacket, DISCOVERY_GROUP_V4, DISCOVERY_MAGIC, DISCOVERY_PORT,
-    PROTOCOL_VERSION,
+    Codec, DiscoveryKind, DiscoveryPacket, DISCOVERY_MAGIC, DISCOVERY_PORT, PROTOCOL_VERSION,
 };
 use rand_core::RngCore;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
@@ -180,6 +180,7 @@ pub struct DiscoveryService {
     codecs: Vec<Codec>,
     unattended: bool,
     registry: Arc<PeerRegistry>,
+    enabled: Option<Arc<AtomicBool>>,
 }
 
 impl DiscoveryService {
@@ -198,7 +199,23 @@ impl DiscoveryService {
             codecs,
             unattended,
             registry,
+            enabled: None,
         }
+    }
+
+    /// When set, announcements and query replies are only sent while the flag
+    /// is true. The service still listens and updates the registry, so a
+    /// device that is not hosting does not advertise a closed port.
+    pub fn with_enabled(mut self, enabled: Arc<AtomicBool>) -> Self {
+        self.enabled = Some(enabled);
+        self
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.enabled
+            .as_ref()
+            .map(|f| f.load(Ordering::Relaxed))
+            .unwrap_or(true)
     }
 
     /// Run the responder loop and periodic announcements.
@@ -225,12 +242,16 @@ impl DiscoveryService {
         let mut buf = vec![0u8; 8192];
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Announce immediately at startup.
-        send_to_targets(&socket, &announce_bytes).await;
+        // Announce immediately at startup (only when remote access is on).
+        if self.is_enabled() {
+            send_to_targets(&socket, &announce_bytes).await;
+        }
         loop {
             tokio::select! {
                 _ = interval.tick() => {
-                    send_to_targets(&socket, &announce_bytes).await;
+                    if self.is_enabled() {
+                        send_to_targets(&socket, &announce_bytes).await;
+                    }
                 }
                 recv = socket.recv_from(&mut buf) => {
                     let Ok((len, src)) = recv else { continue };
@@ -248,7 +269,7 @@ impl DiscoveryService {
                         unattended: info.unattended,
                     };
                     self.registry.update(peer);
-                    if packet.kind == DiscoveryKind::Query {
+                    if packet.kind == DiscoveryKind::Query && self.is_enabled() {
                         let reply = build_packet(
                             &self.identity,
                             &self.name,

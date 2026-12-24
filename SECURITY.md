@@ -93,15 +93,15 @@ audio, recording, display, system.
   rejections, pairing/trust changes, session end, remote lock and file
   reception. It never stores passwords, keys, clipboard contents or file data.
 - Recording is always initiated locally by the controller (`--record`).
-- **Limitation**: Windows DPAPI and Linux Secret Service are not used yet; the
-  key file relies on user-profile permissions on Windows. This is documented
-  and should be improved before wide distribution.
+- Identity key storage (0.2.0): on Windows the Ed25519 seed is protected with
+  DPAPI for the current user (`DPAPI1` prefix). On Linux the identity file is
+  created with mode 0600. Linux Secret Service/keyring is still not used.
 
 ## Visibility
 
 - The host prints incoming requests and their permissions in its terminal.
-- While a session is active the host console shows chat and file events; the
-  host cannot currently list active sessions on demand beyond the log (no UI).
+- The GUI Host page lists active sessions and recent security events; the
+  headless agent logs the same events to the audit log.
 - Remote lock is requested only with `system` permission and logged.
 
 ## Platform boundaries
@@ -120,3 +120,29 @@ audio, recording, display, system.
 - Identity key is not hardware-backed or DPAPI-protected yet.
 - No automatic trust expiry by default (`expires_at` is optional).
 - Dependency audit (`cargo audit`) has not been run in this environment.
+
+
+## 0.2.0 security review update (2026-12-24)
+
+Reviewed: device identity, certificate pinning, mutual TLS, approval/password/
+pairing/trusted/unattended policy, permissions, file transfer, clipboard,
+blocking/revocation, rate limits, logs and key storage.
+
+Findings and changes:
+- **No extra AES-GCM layer was added.** QUIC/TLS 1.3 already encrypts and
+  authenticates control, input, clipboard, chat, files and datagrams; a second
+  custom layer would add complexity without a reviewed reason.
+- **Active sessions now follow live policy.** The host re-checks block/trust
+  state every 600 ms and ends a session with `blocked by host` or
+  `trust revoked by host`. Integration test: `blocking_device_ends_active_session`.
+- **Approval callback no longer stalls QUIC I/O.** `evaluate()` runs under
+  `tokio::task::block_in_place` on multi-thread runtimes while the GUI approver
+  waits on a channel.
+- **Windows key protection** uses DPAPI. Linux uses a 0600 file (no keyring yet).
+- **Evaluated** the requested security test areas: unauthorized access, invalid
+  credentials, spoofed identity, permission escalation, path traversal, malformed
+  messages, rate limiting, blocked devices and session termination are covered by
+  the unit/loopback tests (75 tests pass). Windows hard cases (UAC secure desktop,
+  UIPI, service session isolation) are documented limitations, not bypassed.
+- **Not done**: no professional penetration test was performed; no `cargo audit`
+  run was recorded; OS keyring and signed releases are still open.

@@ -136,6 +136,7 @@ pub enum AuthDecision {
 /// Evaluate an authentication request for `peer_id` from `ip`.
 ///
 /// Side effects: failure counters and trust changes are applied to `cfg`.
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate(
     cfg: &mut Config,
     limiter: &RateLimiter,
@@ -375,8 +376,10 @@ mod tests {
 
     #[test]
     fn unknown_device_requires_approval_and_gets_capped_permissions() {
-        let mut cfg = Config::default();
-        cfg.default_permissions = Permissions::VIEW;
+        let mut cfg = Config {
+            default_permissions: Permissions::VIEW,
+            ..Config::default()
+        };
         let rl = RateLimiter::new();
         let peer = "d".repeat(64);
         let d = evaluate(
@@ -405,9 +408,11 @@ mod tests {
 
     #[test]
     fn password_auth_success_and_failure() {
-        let mut cfg = Config::default();
-        cfg.password_hash = Some(hash_password("s3cret-pass").unwrap());
-        cfg.default_permissions = Permissions::VIEW;
+        let mut cfg = Config {
+            password_hash: Some(hash_password("s3cret-pass").unwrap()),
+            default_permissions: Permissions::VIEW,
+            ..Config::default()
+        };
         let rl = RateLimiter::new();
         let peer = "e".repeat(64);
         let bad = evaluate(
@@ -468,8 +473,10 @@ mod tests {
         let own = "1".repeat(64);
         let peer = "2".repeat(64);
         let code = pairing_code(&peer, &own);
-        let mut cfg = Config::default();
-        cfg.trusted_permissions = Permissions::REMOTE_CONTROL;
+        let mut cfg = Config {
+            trusted_permissions: Permissions::REMOTE_CONTROL,
+            ..Config::default()
+        };
         let rl = RateLimiter::new();
 
         let wrong = evaluate(
@@ -534,11 +541,13 @@ mod tests {
 
     #[test]
     fn unattended_password_respects_trust_requirement() {
-        let mut cfg = Config::default();
-        cfg.password_hash = Some(hash_password("pw-unattended").unwrap());
-        cfg.unattended = true;
-        cfg.unattended_require_trusted = true;
-        cfg.default_permissions = Permissions::REMOTE_CONTROL;
+        let mut cfg = Config {
+            password_hash: Some(hash_password("pw-unattended").unwrap()),
+            unattended: true,
+            unattended_require_trusted: true,
+            default_permissions: Permissions::REMOTE_CONTROL,
+            ..Config::default()
+        };
         let rl = RateLimiter::new();
         let peer = "f".repeat(64);
         // Untrusted → needs local approval, DenyAll rejects it.

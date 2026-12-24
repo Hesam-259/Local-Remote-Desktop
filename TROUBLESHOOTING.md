@@ -38,7 +38,7 @@ synthetic input; use a real X11 session.
 - Check that `lrdd` is running and printed its LAN IP.
 
 **Clipboard does not sync from a Linux host**
-X11 clipboard integration is not implemented in 0.1.0. Windows hosts support
+X11 clipboard integration is implemented in 0.2.0 (Linux X11) and Windows hosts support
 it; in tests the in-memory synthetic clipboard is used.
 
 ## Windows
@@ -129,3 +129,21 @@ convert with `ffmpeg -i file.mjpeg out.mp4`.
 
 Collect `lrd diagnostics`, `lrd logs --limit 50`, and the `lrdd` terminal
 output. Do not share `identity.key` or `config.json` publicly.
+
+
+## 0.2.0 graphical application notes
+
+- **Wayland session**: hosting reports that native Wayland capture is not
+  implemented. Log in to an X11/Xorg session (Cinnamon: Cinnamon (X11); Ubuntu:
+  Ubuntu on Xorg). The GUI can still run as a controller on Wayland.
+- **No audio controls**: audio streaming is not implemented in 0.2.0; Settings
+  shows an unavailable notice. Do not expect remote sound.
+- **Windows service**: do not install the host as a service. Run the GUI or
+  `lrdd run` in the signed-in session; Session 0 cannot capture the desktop.
+- **Package**: the `.deb` installs `lrd-desktop`, `lrd` and `lrdd`; if the
+  binary starts from the terminal but not the menu, verify the desktop entry
+  and icons are installed (`dpkg -L lrd`).
+- **Tray**: if no tray is available (some Wayland desktops, `--no-tray`), the
+  application logs a note and keeps running; closing the window hides it.
+- **Blocked session**: blocking a device ends its active session within about
+  one second with "blocked by host".

@@ -9,34 +9,47 @@ env:
 
 jobs:
   linux:
-    name: Linux build and tests
-    runs-on: ubuntu-latest
+    name: Linux build, GUI tests and packages
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: System libraries (X11/Qt-free Slint build + headless display)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcb1 libfontconfig1 \
+            fonts-dejavu-core dpkg-dev fuse libfuse2 file
       - name: Format check
         run: cargo fmt --all -- --check
-      - name: Clippy (warnings only)
-        run: cargo clippy --workspace --all-targets
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Build
         run: cargo build --workspace
-      - name: Tests (unit + loopback integration; synthetic backend, no display)
-        run: cargo test --workspace
+      - name: Tests (unit, loopback integration, GUI smoke under Xvfb)
+        run: xvfb-run -a cargo test --workspace
       - name: Release build
         run: cargo build --release --workspace
-      - name: Upload Linux binaries
+      - name: Build .deb
+        run: LRD_SKIP_BUILD=1 ./packaging/linux/build-deb.sh
+      - name: Build AppImage
+        run: LRD_SKIP_BUILD=1 ./packaging/linux/build-appimage.sh
+      - name: Upload Linux packages and binaries
         uses: actions/upload-artifact@v4
         with:
           name: lrd-linux-x64
           path: |
+            target/release/lrd-desktop
             target/release/lrd
             target/release/lrdd
+            packaging/out/*.deb
+            packaging/out/*.AppImage
 
   windows:
-    name: Windows build (GDI backend type check + build)
+    name: Windows build and portable package
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,23 +57,30 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --release --workspace
-      - name: Unit tests (no real Windows desktop capture is exercised here)
-        run: cargo test --workspace --lib
-      - name: Package portable zip
+      - name: Tests
+        run: cargo test --workspace
+      - name: Portable ZIP
         shell: pwsh
         run: ./packaging/windows/build-portable.ps1
-      - name: Upload Windows binaries
+      - name: Inno Setup installer (unsigned)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\windows\lrd.iss
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: lrd-windows-x64
           path: |
-            target/release/lrd.exe
-            target/release/lrdd.exe
+            packaging/out/LRD-*-windows-x64-portable.zip
+            packaging/out/LRD-Setup-*.exe
 
 # Notes:
-# - github windows-latest is a server runner; it does NOT validate real
-#   desktop capture, input injection or the cross-OS LAN matrix.
-# - Linux runners have no X11/Wayland desktop; capture/input backends are
-#   compiled but only the synthetic backend is exercised by tests.
-# - Installer (.exe/.deb/.rpm/AppImage) build and install tests must run on
-#   real machines; see packaging/README.md.
+# - github windows-latest is a server runner; it compiles and tests the
+#   Windows code but has no interactive user desktop, so real GDI screen
+#   capture and SendInput injection are NOT validated there. Test them on a
+#   real Windows 10/11 machine (see INSTALLATION.md).
+# - Linux GUI tests run under Xvfb (virtual X11). Wayland capture/input goes
+#   through the XDG portal and is not exercised on CI; verify it on a real
+#   Wayland session.
+# - Installers are unsigned (no code-signing certificate).

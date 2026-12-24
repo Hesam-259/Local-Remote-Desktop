@@ -22,7 +22,7 @@
 use argon2::password_hash::rand_core::OsRng as PwOsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand_core::RngCore;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
@@ -181,7 +181,7 @@ pub fn device_id_from_cert(cert_der: &[u8]) -> Option<String> {
     let window = SPKI_ED25519_PREFIX;
     cert_der
         .windows(window.len() + 32)
-        .find(|w| &w[..window.len()] == &window[..])
+        .find(|w| w[..window.len()] == window[..])
         .map(|w| device_id_from_spki(&w[..window.len() + 32]))
 }
 
@@ -280,6 +280,7 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 // TLS configuration
 // ---------------------------------------------------------------------------
 
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
@@ -467,6 +468,7 @@ pub fn server_tls_config(identity: &Identity) -> Result<rustls::ServerConfig, Cr
 /// Build a rustls client config that presents the device certificate and pins
 /// the expected peer device ID (or uses TOFU when `expected` is `None`).
 /// Returns the config and a handle to the observed peer device ID.
+#[allow(clippy::type_complexity)]
 pub fn client_tls_config(
     identity: &Identity,
     expected: Option<String>,
