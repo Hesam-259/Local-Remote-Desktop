@@ -27,6 +27,8 @@ an expected number.
 | `cargo build --release --workspace` | pass (exit 0) |
 | `cargo audit` (cargo-audit 0.23.0, RustSec database loaded 2026-12-25) | **0 vulnerabilities**, 8 warnings (see below) |
 | `LRD_SKIP_BUILD=1 ./packaging/linux/build-deb.sh` | pass; `.deb` inspected with `dpkg-deb -I/-c`, extracted, `lrd-desktop --version` and `--scenario smoke` (`SMOKE_OK`) run from the extracted tree |
+| `APPIMAGE_EXTRACT_AND_RUN=1 LRD_SKIP_BUILD=1 ./packaging/linux/build-appimage.sh` | pass; produced `packaging/out/LRD-0.2.0-x86_64.AppImage` (15 MB); `--version` and `--no-tray --scenario smoke` (`SMOKE_OK`) passed under Xephyr with extract-and-run (not FUSE-mounted) |
+| `LRD_SKIP_BUILD=1 ./packaging/linux/build-rpm.sh` | not run locally (`rpmbuild` absent); built by CI `linux-packages` |
 | `cargo test --workspace --all-features` on GitHub Actions `windows-latest` | run on CI; see the GitHub Actions run for the current result |
 | `cargo test --workspace --all-features` under `xvfb-run` on GitHub Actions `ubuntu-22.04` | run on CI; see the GitHub Actions run for the current result |
 
@@ -140,7 +142,7 @@ job results and artifact links.
 | Dependency audit warnings (unmaintained/yanked crates) | Reported as warnings; no actionable upgrade available. |
 | Professional penetration test | **Not performed.** |
 | `.deb` system installation via `dpkg -i`/`apt` | **Not performed** (no root here); the built `.deb` was inspected and extracted, and binaries were run from the extracted tree. |
-| AppImage, RPM and Windows package execution from installed state | Not performed here; artifacts are built by CI. |
+| RPM and Windows package execution from installed state | Not performed here; artifacts are built by CI. The AppImage was run with extract-and-run (not a FUSE mount) and not tested for desktop integration. |
 | Load/soak memory-leak checks | **Not run** beyond short scenario runs. |
 
 ## Performance testing

@@ -25,7 +25,11 @@ Graphical desktop release.
   and `packaging/linux/copyright`; packages bundle license texts and OFL notice.
 - CI split into `linux-checks`, `linux-packages` (DEB/AppImage/RPM),
   `windows-checks`, `windows-packages` (portable ZIP/Inno Setup) and
-  `dependency-audit` jobs.
+  `dependency-audit` jobs. The AppImage script now moves the actual
+  `Local_Remote_Desktop-x86_64.AppImage` output to
+  `packaging/out/LRD-<version>-x86_64.AppImage`, keeps the linuxdeploy helper out
+  of `packaging/out`, and fails if the output is missing; CI explicitly verifies
+  and uploads the real `.deb`, AppImage and RPM.
 - 80 automated tests pass locally (was 75).
 
 ### Added

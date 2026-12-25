@@ -58,8 +58,16 @@ jobs:
         run: LRD_SKIP_BUILD=1 ./packaging/linux/build-rpm.sh
       - name: Verify packages exist
         run: |
-          ls -l packaging/out/*.deb packaging/out/*.AppImage packaging/out/*.rpm
+          ls -l packaging/out/lrd_*.deb packaging/out/LRD-*-x86_64.AppImage packaging/out/lrd-*.rpm
           ls -l target/release/lrd-desktop target/release/lrd target/release/lrdd
+          test -s packaging/out/lrd_*.deb
+          test -x packaging/out/LRD-*-x86_64.AppImage
+          test -s packaging/out/lrd-*.rpm
+          # The linuxdeploy helper must never be mistaken for the LRD AppImage.
+          if ls packaging/out/*linuxdeploy* >/dev/null 2>&1; then
+            echo "linuxdeploy helper leaked into packaging/out" >&2
+            exit 1
+          fi
       - name: Upload Linux packages and binaries
         uses: actions/upload-artifact@v4
         with:
@@ -69,9 +77,9 @@ jobs:
             target/release/lrd-desktop
             target/release/lrd
             target/release/lrdd
-            packaging/out/*.deb
-            packaging/out/*.AppImage
-            packaging/out/*.rpm
+            packaging/out/lrd_*.deb
+            packaging/out/LRD-*-x86_64.AppImage
+            packaging/out/lrd-*.rpm
 
   windows-checks:
     name: Windows format, lint, build and tests
