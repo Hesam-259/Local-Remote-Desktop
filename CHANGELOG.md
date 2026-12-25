@@ -3,6 +3,65 @@
 All notable changes are documented here. Format based on Keep a Changelog;
 the project uses semantic versioning.
 
+## [0.3.0] — 2026-12-25
+
+Hardening and completion release. Protocol version 2.
+
+### Added
+
+- Privacy mode: host sends solid black frames to the controller only (live
+  toggle, GUI banner/button, config `privacy_mode`, CLI status). The physical
+  monitor is not blanked.
+- Remote display resolution change: `SetResolution` protocol message, host
+  validation (320–7680), Linux X11 RandR implementation, Windows reports
+  `resolution_unsupported`; GUI viewer fields/button and CLI `resolution W H`.
+- File transfer cancel: `FileCancel` message, GUI cancel button, CLI support;
+  one active transfer per session with explicit slot lifecycle and
+  `FileDone` on success, failure and cancel. Resume is rejected with
+  `resume_not_supported`.
+- Input release: `ReleaseInput` message, GUI release button and canvas
+  focus-loss release, Ctrl+Alt+R and F11 viewer-local shortcuts, CLI `release`.
+- Log management in CLI: `lrd logs --clear/--rotate/--search/--export/--json`
+  and `lrdd --clear-logs/--rotate-logs/--export-logs FILE`.
+- Hardened file transfer: 16-byte `LRDFILE2` transfer preamble, safe receiver
+  with `create_new`/`linkat` finalization, checksum and size verification,
+  bounded receive timeouts, no leftover files on failure.
+- Injection-safe platform helpers: pixel format conversion (`pixel.rs`, X11
+  visual masks/byte order) and bounded clipboard UTF-16 parsing
+  (`clipboard_text.rs`).
+- Release metadata: `tools/make_release_metadata.py` generates `SHA256SUMS`,
+  a CycloneDX-style SBOM from `Cargo.lock` and bundled license notices; CI
+  verifies checksums and uploads them with the packages.
+- Hardening regression tests (`crates/lrd-core/tests/hardening.rs`): monitor
+  mapping, display permission enforcement, input error dedupe/release/text
+  fallback, privacy live toggle, resolution validation/unsupported, file
+  transfer cancel/preamble/checksum/recovery and parallel approvals with a
+  policy change during approval.
+
+### Changed
+
+- Protocol version 2 (not compatible with 0.2.0 peers).
+- Host authentication split into short policy decision, lock-free interactive
+  approval (bounded to 4 concurrent prompts, 60 s timeout, cancelled on
+  disconnect/shutdown) and short commit that re-reads live config; blocking
+  or revoking during a prompt denies that session.
+- Connection limit (16) and bounded rate-limiter table (1024 entries, TTL),
+  bounded control lines (`LineBuffer`) in transport/client/host, bounded chat
+  size (4096 bytes).
+- GUI controller session loop is non-blocking: transfers, listing and
+  clipboard requests run as tasks with timeouts and cancellation; recording
+  refuses overwrite, stops on write error and fsyncs on finish.
+- Windows capture uses RAII GDI objects with a top-down DIB section; Windows
+  clipboard uses bounded reads and RAII handles. CI actions pinned to commit
+  SHAs.
+- Version 0.3.0 across workspace, GUI and Windows installer.
+
+### Not included (unchanged)
+
+- Audio streaming, H.264/HEVC/AV1 and hardware codecs, Wayland portal/PipeWire
+  capture/input, OS keyring/Secret Service, global OS hotkeys and notifications,
+  signed installers, real-hardware Windows/Linux desktop verification.
+
 ## [0.2.0] — 2026-12-24 (final hardening 2026-12-25)
 
 Graphical desktop release.

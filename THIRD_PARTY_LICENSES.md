@@ -1,6 +1,6 @@
 # Third-party licenses
 
-Local Remote Desktop 0.2.0 includes the third-party Rust crates listed below.
+Local Remote Desktop 0.3.0 includes the third-party Rust crates listed below.
 
 This list is generated from the Cargo dependency graph (`cargo metadata`) and the
 `license` field of each crate's own manifest. It covers 627 non-workspace packages.

@@ -164,5 +164,6 @@ pub fn platform(width: u32, height: u32) -> crate::Platform {
         capture: Box::new(SyntheticCapture::new(width, height)),
         input: Box::new(InputRecorder::new()),
         clipboard: Some(Box::new(MemoryClipboard::default())),
+        set_resolution: None,
     }
 }

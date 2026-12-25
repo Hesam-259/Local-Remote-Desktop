@@ -122,7 +122,7 @@ export component AppWindow inherits Window {
     in-out property <bool> rtl: false;
     in-out property <string> lang-code: "en";
     in-out property <string> theme-mode: "dark";
-    in-out property <string> version-text: "0.2.0";
+    in-out property <string> version-text: "0.3.0";
     // identity / host
     in-out property <string> device-name: "";
     in-out property <string> device-id: "";
@@ -153,6 +153,7 @@ export component AppWindow inherits Window {
     in-out property <int> form-fps: 60;
     in-out property <int> form-quality: 75;
     in-out property <bool> cfg-startup: false;
+    in-out property <bool> cfg-privacy: false;
     in-out property <bool> cfg-recording: false;
     in-out property <bool> cfg-clipboard: true;
     in-out property <bool> cfg-file-transfer: true;
@@ -246,6 +247,8 @@ export component AppWindow inherits Window {
     in-out property <int> viewer-fps-setting: 60;
     in-out property <int> viewer-quality-setting: 75;
     in-out property <string> viewer-bitrate-setting: "";
+    in-out property <string> viewer-res-w: "1920";
+    in-out property <string> viewer-res-h: "1080";
     in-out property <int> viewer-tab: 1;
     in-out property <string> viewer-chat-draft: "";
 
@@ -319,6 +322,9 @@ export component AppWindow inherits Window {
     callback viewer-clipboard-get();
     callback viewer-clipboard-send();
     callback viewer-lock();
+    callback viewer-cancel-transfer();
+    callback viewer-release-keys();
+    callback viewer-apply-resolution();
 
     title: Strings.app_name;
     width: 1260px;
@@ -819,6 +825,19 @@ export component AppWindow inherits Window {
                 // ---------------- Host ----------------
                 if root.current-view == 2 : VerticalLayout {
                     spacing: 16px;
+                    if root.cfg_privacy : Rectangle {
+                        height: 56px;
+                        width: 100%;
+                        border-radius: 12px;
+                        background: #3a2f12;
+                        HorizontalLayout {
+                            padding-left: 16px; padding-right: 16px;
+                            spacing: 10px;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            Image { layout-order: Theme.rtl ? 1 : 0; source: Icons.warning; width: 20px; height: 20px; }
+                            Text { layout-order: Theme.rtl ? 0 : 1; text: Strings.privacy_banner; color: Theme.warn; font-size: 12.5px; wrap: word-wrap; vertical-alignment: center; }
+                        }
+                    }
                     if root.host-warning != "" : Rectangle {
                         height: 56px;
                         width: 100%;
@@ -1150,6 +1169,21 @@ export component AppWindow inherits Window {
                         }
                     }
                     Card {
+                        title: Strings.privacy_mode;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: LayoutAlignment.space-between;
+                            cross-axis-alignment: CrossAxisAlignment.center;
+                            VerticalLayout {
+                                layout-order: Theme.rtl ? 1 : 0;
+                                spacing: 0px;
+                                Text { text: Strings.privacy_mode; color: Theme.text; font-size: 13px; font-weight: 600; horizontal-alignment: Theme.rtl ? right : left; }
+                                Text { text: Strings.privacy_mode_desc; color: Theme.dim; font-size: 11.5px; wrap: word-wrap; horizontal-alignment: Theme.rtl ? right : left; }
+                            }
+                            ToggleSwitch { layout-order: Theme.rtl ? 0 : 1; checked: root.cfg_privacy; toggled(v) => { root.cfg_privacy = v; root.policy-toggle("privacy", v); } }
+                        }
+                    }
+                    Card {
                         title: Strings.streaming;
                         Hint { text: Strings.video_unavailable; }
                         SliderRow { label: Strings.max_fps; value-text: "" + root.form-fps; value: root.form-fps; min: 5; max: 120; step: 5; changed(v) => { root.form-fps = v; root.save-stream("fps", v); } }
@@ -1270,6 +1304,8 @@ export component AppWindow inherits Window {
                     cross-axis-alignment: CrossAxisAlignment.center;
                     AppButton { layout-order: Theme.rtl ? 8 : 0; label: root.viewer-fit ? Strings.viewer_fit : Strings.viewer_original; btn-width: 118px; btn-height: 34px; quiet: true; clicked => { root.viewer-set-fit(!root.viewer-fit); } }
                     AppButton { layout-order: Theme.rtl ? 7 : 1; label: root.viewer-fullscreen ? Strings.exit_fullscreen : Strings.fullscreen; show-icon: true; icon: Icons.fullscreen; btn-width: 132px; btn-height: 34px; quiet: true; clicked => { root.viewer-toggle-fullscreen(); } }
+                    if root.viewer-progress-text != "" : AppButton { layout-order: Theme.rtl ? 8 : 9; label: Strings.cancel_transfer; btn-width: 126px; btn-height: 34px; quiet: true; clicked => { root.viewer-cancel-transfer(); } }
+                    AppButton { layout-order: Theme.rtl ? 9 : 8; label: Strings.release_keys; btn-width: 116px; btn-height: 34px; quiet: true; clicked => { root.viewer-release-keys(); } }
                     IconButton { layout-order: Theme.rtl ? 6 : 2; icon: Icons.clipboard; active: root.viewer-clipboard-on; enabled: root.viewer-clipboard-on; clicked => { root.viewer-toggle-clipboard(false); } }
                     IconButton { layout-order: Theme.rtl ? 5 : 3; icon: Icons.chat; active: root.viewer-side-panel > 0 && root.viewer-tab == 1; clicked => { root.viewer-set-side(1); } }
                     IconButton { layout-order: Theme.rtl ? 4 : 4; icon: Icons.folder; active: root.viewer-side-panel > 0 && root.viewer-tab == 2; clicked => { root.viewer-set-side(2); } }
@@ -1343,7 +1379,16 @@ export component AppWindow inherits Window {
                     x: 0px; y: 0px;
                     width: parent.width;
                     height: parent.height;
+                    focus-lost => { root.viewer-release-keys(); }
                     key-pressed(event) => {
+                        if event.text == "\u{F70E}" {
+                            root.viewer-toggle-fullscreen();
+                            return accept;
+                        }
+                        if event.modifiers.control && event.modifiers.alt && event.text == "r" {
+                            root.viewer-release-keys();
+                            return accept;
+                        }
                         root.viewer-key(event.text, true, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
                         return accept;
                     }
@@ -1467,6 +1512,7 @@ export component AppWindow inherits Window {
                             spacing: 4px;
                             Text { text: root.viewer-progress-text; color: Theme.dim; font-size: 11.5px; horizontal-alignment: Theme.rtl ? right : left; }
                             ProgressBar { progress: root.viewer-progress; }
+                            AppButton { label: Strings.cancel_transfer; btn-width: 140px; btn-height: 30px; clicked => { root.viewer-cancel-transfer(); } }
                         }
                         Divider {}
                         FieldLabel { text: Strings.download_to; }
@@ -1543,6 +1589,15 @@ export component AppWindow inherits Window {
                                 active: m.label == root.viewer-monitor-name;
                                 clicked => { root.viewer-select-monitor(m.id); }
                             }
+                            FieldLabel { text: Strings.apply_resolution; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: CrossAxisAlignment.center;
+                                TextField { layout-order: Theme.rtl ? 5 : 0; width: 86px; value: root.viewer-res-w; placeholder: Strings.width_label; edited(v) => { root.viewer-res-w = v; } }
+                                TextField { layout-order: Theme.rtl ? 4 : 1; width: 86px; value: root.viewer-res-h; placeholder: Strings.height_label; edited(v) => { root.viewer-res-h = v; } }
+                                AppButton { layout-order: Theme.rtl ? 3 : 2; label: Strings.apply; btn-width: 74px; clicked => { root.viewer-apply-resolution(); } }
+                            }
+
                             Divider {}
                             SectionTitle { text: Strings.quality_title; }
                             SliderRow { label: Strings.frame_rate; value-text: "" + root.viewer-fps-setting; value: root.viewer-fps-setting; min: 5; max: 120; step: 5; changed(v) => { root.viewer-fps-setting = v; root.viewer-quality("fps", v); } }

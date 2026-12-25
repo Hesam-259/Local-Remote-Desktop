@@ -8,16 +8,20 @@
 use crate::{Capture, Clipboard, Input, PlatformError};
 use lrd_proto::{Key, MonitorInfo, MouseButton, RawFrame};
 use std::collections::HashSet;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, RECT,
+};
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    EnumDisplayMonitors, GetDIBits, GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC, HMONITOR, MONITORINFOEXW, SRCCOPY,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors,
+    GetDC, GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HDC, HGDIOBJ, HMONITOR, MONITORINFOEXW, SRCCOPY,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
-use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL,
@@ -142,62 +146,94 @@ impl Capture for WindowsCapture {
         };
         let src_x = m.x + origin.0;
         let src_y = m.y + origin.1;
+        let bytes = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| PlatformError::Other("monitor is too large".into()))?;
 
-        unsafe {
-            let screen_dc = windows_sys::Win32::Graphics::Gdi::GetDC(std::ptr::null_mut());
-            if screen_dc.is_null() {
-                return Err(PlatformError::Other("GetDC failed".into()));
-            }
-            let mem_dc = CreateCompatibleDC(screen_dc);
-            let bitmap = CreateCompatibleBitmap(screen_dc, w, h);
-            if mem_dc.is_null() || bitmap.is_null() {
-                if !bitmap.is_null() {
-                    DeleteObject(bitmap);
+        // RAII wrappers: every GDI object and DC is released on every exit
+        // path, including early errors.
+        struct ScreenDc(HDC);
+        impl Drop for ScreenDc {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe { ReleaseDC(std::ptr::null_mut(), self.0) };
                 }
-                if !mem_dc.is_null() {
-                    DeleteDC(mem_dc);
-                }
-                ReleaseDC(std::ptr::null_mut(), screen_dc);
-                return Err(PlatformError::Other(
-                    "GDI resource allocation failed".into(),
-                ));
             }
-            let old = SelectObject(mem_dc, bitmap);
-            let blt = BitBlt(mem_dc, 0, 0, w, h, screen_dc, src_x, src_y, SRCCOPY);
-
-            let mut bi: BITMAPINFO = std::mem::zeroed();
-            bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-            bi.bmiHeader.biWidth = w;
-            bi.bmiHeader.biHeight = -h; // top-down
-            bi.bmiHeader.biPlanes = 1;
-            bi.bmiHeader.biBitCount = 32;
-            bi.bmiHeader.biCompression = BI_RGB;
-            let mut buf = vec![0u8; (w * h * 4) as usize];
-            let lines = GetDIBits(
-                mem_dc,
-                bitmap,
-                0,
-                h as u32,
-                buf.as_mut_ptr() as *mut _,
-                &mut bi,
-                DIB_RGB_COLORS,
-            );
-
-            SelectObject(mem_dc, old);
-            DeleteObject(bitmap);
-            DeleteDC(mem_dc);
-            ReleaseDC(std::ptr::null_mut(), screen_dc);
-
-            if blt == 0 || lines == 0 {
-                return Err(PlatformError::Other("BitBlt/GetDIBits failed".into()));
-            }
-            // BGRA -> RGBA, force opaque alpha.
-            for px in buf.as_chunks_mut::<4>().0 {
-                px.swap(0, 2);
-                px[3] = 255;
-            }
-            Ok(RawFrame::new(w as u32, h as u32, buf))
         }
+        struct MemDc(HDC);
+        impl Drop for MemDc {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe { DeleteDC(self.0) };
+                }
+            }
+        }
+        struct Bitmap(HGDIOBJ);
+        impl Drop for Bitmap {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe { DeleteObject(self.0) };
+                }
+            }
+        }
+
+        // A top-down 32-bit DIBSection lets BitBlt write directly into a buffer
+        // we own. GetDIBits is not used at all, avoiding its rule that the
+        // bitmap must not be selected into a DC.
+        let mut bi: BITMAPINFO = unsafe { std::mem::zeroed() };
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h; // top-down rows
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+
+        let screen_dc = ScreenDc(unsafe { GetDC(std::ptr::null_mut()) });
+        if screen_dc.0.is_null() {
+            return Err(PlatformError::Other("GetDC failed".into()));
+        }
+        let mem_dc = MemDc(unsafe { CreateCompatibleDC(screen_dc.0) });
+        if mem_dc.0.is_null() {
+            return Err(PlatformError::Other("CreateCompatibleDC failed".into()));
+        }
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let bitmap_raw = unsafe {
+            CreateDIBSection(
+                mem_dc.0,
+                &bi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if bitmap_raw.is_null() || bits.is_null() {
+            return Err(PlatformError::Other("CreateDIBSection failed".into()));
+        }
+        let bitmap = Bitmap(bitmap_raw);
+        // Select into the memory DC only for BitBlt, then restore it.
+        let old = unsafe { SelectObject(mem_dc.0, bitmap.0) };
+        if old.is_null() || old as isize == -1 {
+            return Err(PlatformError::Other("SelectObject failed".into()));
+        }
+        let blt = unsafe { BitBlt(mem_dc.0, 0, 0, w, h, screen_dc.0, src_x, src_y, SRCCOPY) };
+        let restored = unsafe { SelectObject(mem_dc.0, old) };
+        if blt == 0 {
+            return Err(PlatformError::Other("BitBlt failed".into()));
+        }
+        if restored.is_null() || restored as isize == -1 {
+            return Err(PlatformError::Other("SelectObject restore failed".into()));
+        }
+        // SAFETY: the DIBSection buffer is valid for `bytes` (w*h*4) and is no
+        // longer selected into a DC after the restore above.
+        let mut buf = unsafe { std::slice::from_raw_parts(bits as *const u8, bytes).to_vec() };
+        // BGRA -> RGBA, force opaque alpha.
+        for px in buf.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+        Ok(RawFrame::new(w as u32, h as u32, buf))
     }
 }
 
@@ -536,62 +572,98 @@ impl WindowsClipboard {
     }
 }
 
+/// RAII clipboard lock: closes the clipboard on every path.
+struct ClipboardGuard;
+impl ClipboardGuard {
+    fn open() -> Result<Self, PlatformError> {
+        if unsafe { OpenClipboard(std::ptr::null_mut() as HWND) } == 0 {
+            Err(PlatformError::Permission("OpenClipboard failed".into()))
+        } else {
+            Ok(ClipboardGuard)
+        }
+    }
+}
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        unsafe { CloseClipboard() };
+    }
+}
+
+/// RAII global memory block. Ownership is moved to the clipboard on success.
+struct GlobalBlock {
+    handle: HGLOBAL,
+    owned: bool,
+}
+impl Drop for GlobalBlock {
+    fn drop(&mut self) {
+        if self.owned {
+            unsafe { GlobalFree(self.handle) };
+        }
+    }
+}
+
 impl Clipboard for WindowsClipboard {
     fn get_text(&mut self) -> Result<Option<String>, PlatformError> {
+        let _clip = ClipboardGuard::open()?;
         unsafe {
-            if OpenClipboard(std::ptr::null_mut() as HWND) == 0 {
-                return Err(PlatformError::Permission("OpenClipboard failed".into()));
-            }
             let handle: HANDLE = GetClipboardData(CF_UNICODETEXT);
             if handle.is_null() {
-                CloseClipboard();
                 return Ok(None);
             }
-            let ptr = GlobalLock(handle) as *const u16;
+            // Bound the read by the allocated block size, never by scanning
+            // the pointer until an arbitrary limit.
+            let size = GlobalSize(handle);
+            if size == 0 {
+                return Err(PlatformError::Other(
+                    "clipboard block has an invalid size".into(),
+                ));
+            }
+            if size > crate::clipboard_text::MAX_CLIPBOARD_BYTES {
+                return Err(PlatformError::Other("clipboard text is too large".into()));
+            }
+            let ptr = GlobalLock(handle) as *const u8;
             if ptr.is_null() {
-                CloseClipboard();
-                return Ok(None);
+                return Err(PlatformError::Other("GlobalLock failed".into()));
             }
-            let mut len = 0usize;
-            while *ptr.add(len) != 0 {
-                len += 1;
-                if len > 32 * 1024 * 1024 {
-                    break;
-                }
-            }
-            let slice = std::slice::from_raw_parts(ptr, len);
-            let text = String::from_utf16_lossy(slice);
+            let slice = std::slice::from_raw_parts(ptr, size);
+            let parsed = crate::clipboard_text::parse_utf16_block(slice);
             GlobalUnlock(handle);
-            CloseClipboard();
-            Ok(Some(text))
+            parsed
         }
     }
 
     fn set_text(&mut self, text: &str) -> Result<(), PlatformError> {
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         let bytes = wide.len() * 2;
+        if bytes > crate::clipboard_text::MAX_CLIPBOARD_BYTES {
+            return Err(PlatformError::Other("clipboard text is too large".into()));
+        }
+        let _clip = ClipboardGuard::open()?;
         unsafe {
-            if OpenClipboard(std::ptr::null_mut() as HWND) == 0 {
-                return Err(PlatformError::Permission("OpenClipboard failed".into()));
+            if EmptyClipboard() == 0 {
+                return Err(PlatformError::Other("EmptyClipboard failed".into()));
             }
-            EmptyClipboard();
             let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
             if handle.is_null() {
-                CloseClipboard();
                 return Err(PlatformError::Other("GlobalAlloc failed".into()));
             }
+            let mut block = GlobalBlock {
+                handle,
+                owned: true,
+            };
             let ptr = GlobalLock(handle) as *mut u16;
             if ptr.is_null() {
-                CloseClipboard();
                 return Err(PlatformError::Other("GlobalLock failed".into()));
             }
             std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
-            GlobalUnlock(handle);
+            // GlobalUnlock returns FALSE when the lock count reaches zero,
+            // which is the normal successful case for a single lock.
+            let _ = GlobalUnlock(handle);
             if SetClipboardData(CF_UNICODETEXT, handle).is_null() {
-                CloseClipboard();
+                // Ownership was not transferred; GlobalBlock frees the memory.
                 return Err(PlatformError::Other("SetClipboardData failed".into()));
             }
-            CloseClipboard();
+            block.owned = false;
             Ok(())
         }
     }

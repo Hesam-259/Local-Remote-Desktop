@@ -1,6 +1,6 @@
 # User guide
 
-Local Remote Desktop (LRD) 0.2.0 has one graphical application, `lrd-desktop`, with a
+Local Remote Desktop (LRD) 0.3.0 has one graphical application, `lrd-desktop`, with a
 sidebar for **Dashboard**, **Devices**, **Host**, **Settings**, **Diagnostics** and the
 active **Session** viewer. English and Persian (RTL) are supported.
 
@@ -63,7 +63,9 @@ device or unattended policy.
   trusted device. It is off by default.
 - **Security events** shows the recent audit log (logins, approvals, rejections,
   blocks, file transfers). Passwords, keys and file contents are never logged.
-- Privacy/display options let you pause input or limit capture where supported.
+- **Privacy mode** sends solid black frames to the controller instead of the live
+  screen. It does not turn off the physical monitor and does not stop local input.
+  Toggle it from the Host page or with the `privacy` CLI policy.
 
 See [docs/HOST_GUIDE.md](docs/HOST_GUIDE.md) for setup recommendations.
 
@@ -84,7 +86,8 @@ The Session view opens when a connection succeeds. It includes:
 - **Files**: pick a local file to upload, or type/select a remote file and choose a
   local destination folder to download. Progress is shown. One transfer runs at a
   time per session; starting another while one is active returns
-  `transfer_in_progress`. Transfers cannot be cancelled once started in 0.2.0.
+  `transfer_in_progress`. Use **Cancel transfer** to stop an active transfer. Resume
+  is not supported (`resume_not_supported`).
 - **Chat**: send and receive text messages with the host user.
 - **Recording**: start/stop recording of received frames to an `.mjpeg` file.
 - **Session info** shows FPS, bitrate, RTT, dropped frames, resolution and the codec
@@ -92,17 +95,19 @@ The Session view opens when a connection succeeds. It includes:
 - **Reconnect** triggers a new connection attempt; **Disconnect** ends the session
   deliberately and never auto-reconnects.
 
-Use the toolbar fullscreen button to enter or leave fullscreen. There are no global
-keyboard shortcuts in 0.2.0 (the hotkey/notification settings described in the design
-brief are not implemented). The session tab is scrollable for small windows.
+Use the toolbar fullscreen button or **F11** to enter or leave fullscreen. **Ctrl+Alt+R**
+releases all keys and mouse buttons held on the host; losing focus of the remote canvas
+also releases them. These shortcuts work only while the viewer has focus; global OS
+hotkeys and OS notifications are not implemented. The session tab is scrollable for
+small windows.
 
 ### Limits in the viewer
 
 - **Audio controls are not present as working features** because audio streaming is
-  not implemented in 0.2.0. The protocol permission exists but no audio is sent.
+  not implemented in 0.3.0. The protocol permission exists but no audio is sent.
 - Monitor selection and remote resolution changes use the host's platform backend;
-  resolution change is only performed where the backend supports it and the controller
-  has permission.
+  resolution change requires the display permission and works on Linux X11 (RandR).
+  Windows reports `resolution_unsupported`; the request is never faked.
 - MJPEG is the only video codec. H.264/HEVC/AV1 are not implemented.
 
 ## Settings
@@ -120,11 +125,12 @@ All settings persist immediately to `config.json` in the configuration directory
 - **Files**: receive folder, shared folder allowed for download, recording folder, and
   the recording toggle.
 - **Streaming**: max FPS, JPEG quality and max bitrate (MJPEG).
-- **Audio**: shows that audio streaming is not available in 0.2.0.
+- **Audio**: shows that audio streaming is not available in 0.3.0.
 - **Diagnostics**: button to run diagnostics and open the Diagnostics page.
 - **About**: application name and version.
 - **Hotkeys, notifications and log-management UI** from the design brief are not
-  implemented in 0.2.0; the security log rotation is fixed in the core.
+  implemented in 0.3.0; log management is available in the CLI: `lrd logs
+  [--limit N] [--search TEXT] [--json] [--export FILE] [--rotate] [--clear]`.
 
 Persian (فارسی) switches the whole interface to right-to-left layout: sidebar, cards,
 dialogs, forms and navigation mirror correctly, and numbers/IDs remain readable.
@@ -153,5 +159,7 @@ troubleshooting. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 lrd status
 lrd discover --timeout 3
 lrd connect 192.168.1.20 --approval        # or --password, --pair CODE
+lrd logs --limit 20                        # security events; also --search, --export, --rotate, --clear
 lrdd run                                   # headless host agent, config from ~/.config/lrd
+lrdd --rotate-logs                         # or --clear-logs, --export-logs FILE
 ```

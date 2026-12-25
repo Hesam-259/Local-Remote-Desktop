@@ -147,10 +147,26 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Show the security log.
+    /// Show or manage the security log.
     Logs {
+        /// Show only the last N events.
         #[arg(long)]
         limit: Option<usize>,
+        /// Delete all security events.
+        #[arg(long)]
+        clear: bool,
+        /// Rotate the security log now (keeps the old file as .log.1).
+        #[arg(long)]
+        rotate: bool,
+        /// Case-insensitive filter on event, name, address and detail.
+        #[arg(long)]
+        search: Option<String>,
+        /// Export security events and connection history to a file.
+        #[arg(long, value_name = "FILE")]
+        export: Option<String>,
+        /// Print events as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Run local diagnostics.
     Diagnostics,
@@ -407,6 +423,16 @@ fn parse_command_line(
         "clip-set" => Some(Err(ControlMessage::ClipboardSet {
             text: rest.to_string(),
         })),
+        "release" => Some(Err(ControlMessage::ReleaseInput)),
+        "resolution" => {
+            let mut it = rest.split_whitespace();
+            let w: u32 = it.next()?.parse().ok()?;
+            let h: u32 = it.next()?.parse().ok()?;
+            Some(Err(ControlMessage::SetResolution {
+                width: w,
+                height: h,
+            }))
+        }
         "quit" | "exit" => {
             let _ = lang;
             None
@@ -503,7 +529,22 @@ async fn run(cli: Cli) -> Result<(), String> {
             }
         }
         Cmd::History { clear, json } => cmd_history(&ctx, clear, json),
-        Cmd::Logs { limit } => cmd_logs(&ctx, limit),
+        Cmd::Logs {
+            limit,
+            clear,
+            rotate,
+            search,
+            export,
+            json,
+        } => cmd_logs(
+            &ctx,
+            limit,
+            clear,
+            rotate,
+            search.as_deref(),
+            export.as_deref(),
+            json,
+        ),
         Cmd::Diagnostics => cmd_diagnostics(&ctx).await,
     }
 }
@@ -558,6 +599,10 @@ fn cmd_status(ctx: &Ctx) -> Result<(), String> {
         ctx.lang.code(),
         ctx.lang.dir(),
         ctx.cfg.theme
+    );
+    println!(
+        "  Privacy mode (black frames to controller only): {}",
+        if ctx.cfg.privacy_mode { "on" } else { "off" }
     );
     println!(
         "  Display server: {}",
@@ -874,7 +919,7 @@ async fn cmd_connect(
                 }
             }
         });
-        eprintln!("Interactive commands: move X Y | click left|right|middle down|up | scroll DX DY | key NAME down|up | text ... | chat ... | clip-get | clip-set ... | monitor ID | lock | quit");
+        eprintln!("Interactive commands: move X Y | click left|right|middle down|up | scroll DX DY | key NAME down|up | text ... | chat ... | clip-get | clip-set ... | monitor ID | release | resolution W H | lock | quit");
     }
 
     // Ctrl+C handler.
@@ -1335,8 +1380,45 @@ fn cmd_history(ctx: &Ctx, clear: bool, json: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_logs(ctx: &Ctx, limit: Option<usize>) -> Result<(), String> {
-    let events = audit(ctx).read_security();
+fn cmd_logs(
+    ctx: &Ctx,
+    limit: Option<usize>,
+    clear: bool,
+    rotate: bool,
+    search: Option<&str>,
+    export: Option<&str>,
+    json: bool,
+) -> Result<(), String> {
+    let log = audit(ctx);
+    if clear {
+        log.clear_security()
+            .map_err(|e| format!("cannot clear security log: {e}"))?;
+        println!("security log cleared");
+        return Ok(());
+    }
+    if rotate {
+        log.rotate_security()
+            .map_err(|e| format!("cannot rotate security log: {e}"))?;
+        println!("security log rotated");
+        return Ok(());
+    }
+    if let Some(path) = export {
+        let text = log.export_text();
+        std::fs::write(path, &text).map_err(|e| format!("cannot write {path}: {e}"))?;
+        println!("logs exported to {path}");
+        return Ok(());
+    }
+    let events = match search {
+        Some(q) => log.search_security(q),
+        None => log.read_security(),
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&events).unwrap_or_else(|_| "[]".into())
+        );
+        return Ok(());
+    }
     let len = events.len();
     let start = limit.map(|l| len.saturating_sub(l)).unwrap_or(0);
     for e in &events[start..] {

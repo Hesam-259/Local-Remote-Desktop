@@ -27,15 +27,19 @@ attempts, identity mismatch).
 ## 3. Use the session
 
 - Move the pointer and type; input is forwarded only if the host granted control.
-- Toggle fullscreen with the toolbar button (no global hotkey is bound in 0.2.0).
+- Toggle fullscreen with the toolbar button or F11. Ctrl+Alt+R releases all remotely
+  held keys and mouse buttons; losing canvas focus also releases them. These are
+  viewer-local shortcuts; global OS hotkeys are not implemented.
 - Fit-to-window is the default; switch to original resolution or adjust scale for
   sharper text or lower bandwidth.
 - Use toolbar quality / FPS controls to adapt to the link. MJPEG is the codec.
 - **Clipboard**: send local clipboard to host or get the host clipboard.
 - **Files**: upload a selected local file; download a named remote file to your receive
   folder. Watch the progress bar. One transfer runs at a time per session; a second
-  offer returns `transfer_in_progress`. Transfers cannot be cancelled or resumed in
-  0.2.0.
+  offer returns `transfer_in_progress`. Use **Cancel transfer** to stop a transfer;
+  resume is not supported (`resume_not_supported`).
+- **Display resolution** (Linux X11 hosts): enter width and height in the viewer and
+  apply. The range is 320–7680; Windows hosts reply `resolution_unsupported`.
 - **Chat**: text messages go to the host user.
 - **Record**: writes received frames to an `.mjpeg` file in the recording folder.
 - **Info**: FPS, kbps, RTT, dropped frames and remote resolution.

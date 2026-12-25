@@ -47,6 +47,15 @@ struct Args {
     /// Language for terminal messages: en or fa.
     #[arg(long)]
     lang: Option<String>,
+    /// Delete all security log events and exit.
+    #[arg(long)]
+    clear_logs: bool,
+    /// Rotate the security log (keep the old file as .log.1) and exit.
+    #[arg(long)]
+    rotate_logs: bool,
+    /// Export security events and connection history to a file and exit.
+    #[arg(long, value_name = "FILE")]
+    export_logs: Option<String>,
 }
 
 struct TerminalApprover {
@@ -157,6 +166,28 @@ async fn run(args: Args) -> Result<(), String> {
         cfg.history_limit,
     ));
 
+    // Log management actions run and exit before starting the host.
+    if args.clear_logs {
+        audit
+            .clear_security()
+            .map_err(|e| format!("cannot clear security log: {e}"))?;
+        println!("security log cleared");
+        return Ok(());
+    }
+    if args.rotate_logs {
+        audit
+            .rotate_security()
+            .map_err(|e| format!("cannot rotate security log: {e}"))?;
+        println!("security log rotated");
+        return Ok(());
+    }
+    if let Some(path) = &args.export_logs {
+        let text = audit.export_text();
+        std::fs::write(path, &text).map_err(|e| format!("cannot write {path}: {e}"))?;
+        println!("logs exported to {path}");
+        return Ok(());
+    }
+
     let backend = match &args.synthetic {
         Some(spec) => {
             let (w, h) = spec
@@ -175,7 +206,7 @@ async fn run(args: Args) -> Result<(), String> {
     };
 
     // Report platform capability early (non-fatal for explicit synthetic mode).
-    if backend == BackendChoice::Native {
+    if matches!(&backend, BackendChoice::Native) {
         match lrd_platform::detect_display_server() {
             lrd_platform::DisplayServer::X11 | lrd_platform::DisplayServer::Windows => {}
             lrd_platform::DisplayServer::Wayland => {

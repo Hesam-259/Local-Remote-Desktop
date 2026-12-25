@@ -1,6 +1,6 @@
 # Installation and first run
 
-Local Remote Desktop 0.2.0 installs the graphical application `lrd-desktop`, the host
+Local Remote Desktop 0.3.0 installs the graphical application `lrd-desktop`, the host
 agent `lrdd` (used by the GUI in the background) and the optional CLI `lrd`.
 Normal users need no terminal, Rust, or Cargo once a package is installed.
 
@@ -14,10 +14,10 @@ Normal users need no terminal, Rust, or Cargo once a package is installed.
    GitHub Actions `lrd-linux-x64` artifact; see [docs/PACKAGING.md](docs/PACKAGING.md)):
 
    ```sh
-   sudo apt install ./lrd_0.2.0_amd64.deb
+   sudo apt install ./lrd_0.3.0_amd64.deb
    ```
 
-   Or use the AppImage: `chmod +x LRD-0.2.0-x86_64.AppImage` and double-click it.
+   Or use the AppImage: `chmod +x LRD-0.3.0-x86_64.AppImage` and double-click it.
    The `.deb` needs `libx11-6`, `libxcb1`, `libxkbcommon0`, `libfontconfig1`
    (recommended: `libxkbcommon-x11-0`).
    An unsigned RPM for Fedora-family distributions is built by
@@ -63,7 +63,7 @@ application starts in the tray.
 
 ### Installer
 
-1. Run `LRD-Setup-0.2.0.exe` (built with Inno Setup, uploaded by CI as the
+1. Run `LRD-Setup-0.3.0.exe` (built with Inno Setup, uploaded by CI as the
    `lrd-windows-x64` artifact; see [docs/PACKAGING.md](docs/PACKAGING.md)); it installs
    per-user into
    `%LOCALAPPDATA%\Programs\LRD` by default (or the directory you choose).
@@ -78,7 +78,7 @@ application starts in the tray.
 
 ### Portable ZIP
 
-Extract `LRD-0.2.0-windows-x64-portable.zip` anywhere and run `lrd-desktop.exe`.
+Extract `LRD-0.3.0-windows-x64-portable.zip` anywhere and run `lrd-desktop.exe`.
 Windows may warn that the executable is unsigned.
 
 ### Important Windows notes

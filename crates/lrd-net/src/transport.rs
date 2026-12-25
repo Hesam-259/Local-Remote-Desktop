@@ -34,8 +34,9 @@ fn transport_config() -> Arc<quinn::TransportConfig> {
     // Bound datagram queues so congestion never causes unbounded memory use.
     cfg.datagram_receive_buffer_size(Some(8 * 1024 * 1024));
     cfg.datagram_send_buffer_size(8 * 1024 * 1024);
-    // Modest stream limits: control, file transfer and chat.
-    cfg.max_concurrent_bidi_streams(quinn::VarInt::from_u32(32));
+    // Modest stream limits: control plus bounded file-transfer streams.
+    cfg.max_concurrent_bidi_streams(quinn::VarInt::from_u32(16));
+    cfg.max_concurrent_uni_streams(quinn::VarInt::from_u32(8));
     Arc::new(cfg)
 }
 
@@ -123,7 +124,7 @@ pub struct SessionChannel {
     pub connection: quinn::Connection,
     pub send: quinn::SendStream,
     pub recv: quinn::RecvStream,
-    read_buf: Vec<u8>,
+    read_buf: LineBuffer,
 }
 
 impl SessionChannel {
@@ -137,7 +138,7 @@ impl SessionChannel {
             connection,
             send,
             recv,
-            read_buf: Vec::new(),
+            read_buf: LineBuffer::new(),
         })
     }
 
@@ -150,7 +151,7 @@ impl SessionChannel {
             connection,
             send,
             recv,
-            read_buf: Vec::new(),
+            read_buf: LineBuffer::new(),
         })
     }
 
@@ -168,24 +169,20 @@ impl SessionChannel {
     /// stream.
     pub async fn recv(&mut self) -> Result<Option<ControlMessage>> {
         loop {
-            if let Some(pos) = self.read_buf.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = self.read_buf.drain(..=pos).collect();
-                let line = &line[..line.len() - 1];
-                if line.is_empty() {
-                    continue;
+            match self.read_buf.next_line() {
+                Ok(Some(line)) => {
+                    let msg = ControlMessage::decode(&line)
+                        .map_err(|e| NetError::Protocol(format!("decode: {e}")))?;
+                    return Ok(Some(msg));
                 }
-                let msg = ControlMessage::decode(line)
-                    .map_err(|e| NetError::Protocol(format!("decode: {e}")))?;
-                return Ok(Some(msg));
-            }
-            if self.read_buf.len() > MAX_CONTROL_LINE {
-                return Err(NetError::Protocol("control message too large".into()));
+                Ok(None) => {}
+                Err(e) => return Err(NetError::Protocol(e.into())),
             }
             let mut chunk = [0u8; 4096];
             match self.recv.read(&mut chunk).await {
-                Ok(Some(n)) => self.read_buf.extend_from_slice(&chunk[..n]),
+                Ok(Some(n)) => self.read_buf.push(&chunk[..n]),
                 Ok(None) => {
-                    if self.read_buf.iter().any(|b| !b.is_ascii_whitespace()) {
+                    if !self.read_buf.only_whitespace() {
                         return Err(NetError::Protocol("truncated control message".into()));
                     }
                     return Ok(None);
@@ -214,41 +211,114 @@ impl SessionChannel {
     }
 }
 
+/// Bounded newline-delimited frame buffer.
+///
+/// The size limit is enforced BEFORE a decoded line is accepted, including
+/// when the newline arrives in the same read that crosses the limit.
+pub struct LineBuffer {
+    buf: Vec<u8>,
+    max_line: usize,
+}
+
+impl Default for LineBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LineBuffer {
+    pub fn new() -> Self {
+        LineBuffer {
+            buf: Vec::new(),
+            max_line: MAX_CONTROL_LINE,
+        }
+    }
+
+    pub fn with_limit(max_line: usize) -> Self {
+        LineBuffer {
+            buf: Vec::new(),
+            max_line,
+        }
+    }
+
+    pub fn push(&mut self, data: &[u8]) {
+        self.buf.extend_from_slice(data);
+    }
+
+    /// Length of not-yet-returned buffered bytes.
+    pub fn pending(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// True when the buffered data has no non-whitespace bytes (used to tell
+    /// a clean end of stream from a truncated message).
+    pub fn only_whitespace(&self) -> bool {
+        self.buf.iter().all(|b| b.is_ascii_whitespace())
+    }
+
+    /// True when an unterminated line has already exceeded the limit.
+    pub fn overflowed(&self) -> bool {
+        match self.buf.iter().position(|&b| b == b'\n') {
+            Some(pos) => pos > self.max_line,
+            None => self.buf.len() > self.max_line,
+        }
+    }
+
+    /// Take the next complete non-empty line. The returned line does not
+    /// include the newline. Returns `Err` when the line (including its
+    /// newline) exceeds the limit.
+    pub fn next_line(&mut self) -> std::result::Result<Option<Vec<u8>>, &'static str> {
+        loop {
+            let Some(pos) = self.buf.iter().position(|&b| b == b'\n') else {
+                if self.buf.len() > self.max_line {
+                    return Err("control message too large");
+                }
+                return Ok(None);
+            };
+            if pos > self.max_line {
+                return Err("control message too large");
+            }
+            let line: Vec<u8> = self.buf.drain(..=pos).collect();
+            let line = &line[..line.len() - 1];
+            if line.is_empty() {
+                continue;
+            }
+            return Ok(Some(line.to_vec()));
+        }
+    }
+}
+
 /// Reads newline-delimited control messages from a receive stream.
 pub struct LineReader {
     pub recv: quinn::RecvStream,
-    read_buf: Vec<u8>,
+    lines: LineBuffer,
 }
 
 impl LineReader {
     pub fn new(recv: quinn::RecvStream) -> Self {
         LineReader {
             recv,
-            read_buf: Vec::new(),
+            lines: LineBuffer::new(),
         }
     }
 
     /// Read the next control message; `Ok(None)` on clean end of stream.
     pub async fn next_msg(&mut self) -> Result<Option<ControlMessage>> {
         loop {
-            if let Some(pos) = self.read_buf.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = self.read_buf.drain(..=pos).collect();
-                let line = &line[..line.len() - 1];
-                if line.is_empty() {
-                    continue;
+            match self.lines.next_line() {
+                Ok(Some(line)) => {
+                    let msg = ControlMessage::decode(&line)
+                        .map_err(|e| NetError::Protocol(format!("decode: {e}")))?;
+                    return Ok(Some(msg));
                 }
-                let msg = ControlMessage::decode(line)
-                    .map_err(|e| NetError::Protocol(format!("decode: {e}")))?;
-                return Ok(Some(msg));
-            }
-            if self.read_buf.len() > MAX_CONTROL_LINE {
-                return Err(NetError::Protocol("control message too large".into()));
+                Ok(None) => {}
+                Err(e) => return Err(NetError::Protocol(e.into())),
             }
             let mut chunk = [0u8; 4096];
             match self.recv.read(&mut chunk).await {
-                Ok(Some(n)) => self.read_buf.extend_from_slice(&chunk[..n]),
+                Ok(Some(n)) => self.lines.push(&chunk[..n]),
                 Ok(None) => {
-                    if self.read_buf.iter().any(|b| !b.is_ascii_whitespace()) {
+                    if !self.lines.only_whitespace() {
                         return Err(NetError::Protocol("truncated control message".into()));
                     }
                     return Ok(None);
@@ -277,4 +347,54 @@ pub fn peer_device_id(conn: &quinn::Connection) -> Option<String> {
         .ok()?;
     let first = certs.first()?;
     lrd_crypto::device_id_from_cert(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_buffer_enforces_limit_before_returning_a_line() {
+        let mut b = LineBuffer::with_limit(8);
+        // Multiple messages in one read.
+        b.push(b"a\nb\n");
+        assert_eq!(b.next_line().unwrap().as_deref(), Some(&b"a"[..]));
+        assert_eq!(b.next_line().unwrap().as_deref(), Some(&b"b"[..]));
+        assert_eq!(b.next_line().unwrap(), None);
+        // Partial message across reads.
+        b.push(b"abc");
+        assert_eq!(b.next_line().unwrap(), None);
+        b.push(b"def\n");
+        assert_eq!(b.next_line().unwrap().as_deref(), Some(&b"abcdef"[..]));
+        // A newline arriving in the same read that crosses the limit must not
+        // bypass the limit.
+        b.push(b"123456789\n");
+        assert!(b.next_line().is_err());
+        // No newline at all beyond the limit.
+        let mut c = LineBuffer::with_limit(4);
+        c.push(b"12345");
+        assert!(c.next_line().is_err());
+        assert!(c.overflowed());
+        // Limit is inclusive for the line content, exclusive of newline.
+        let mut d = LineBuffer::with_limit(4);
+        d.push(b"1234\n");
+        assert_eq!(d.next_line().unwrap().as_deref(), Some(&b"1234"[..]));
+        // Empty lines are skipped; whitespace-only tail is detectable.
+        let mut e = LineBuffer::new();
+        e.push(b"\n\n  ");
+        assert_eq!(e.next_line().unwrap(), None);
+        assert!(e.only_whitespace());
+    }
+
+    #[test]
+    fn line_buffer_rejects_invalid_json_and_utf8_via_decode() {
+        let mut b = LineBuffer::new();
+        b.push(b"\xff\xfe\n");
+        let line = b.next_line().unwrap().unwrap();
+        assert!(ControlMessage::decode(&line).is_err());
+        let mut b = LineBuffer::new();
+        b.push(b"{\"type\":\"hello\"}\n");
+        let line = b.next_line().unwrap().unwrap();
+        assert!(ControlMessage::decode(&line).is_err());
+    }
 }

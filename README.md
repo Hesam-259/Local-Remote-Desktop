@@ -4,7 +4,7 @@ A lightweight, LAN-only remote desktop for Windows 10/11 and Linux X11, written 
 with a Slint desktop GUI. Peers are discovered on the local network over UDP and connect
 directly with QUIC and TLS 1.3 — no cloud, no relay, no account, no telemetry.
 
-**Version 0.2.0 — graphical desktop release.**
+**Version 0.3.0 — hardening and completion release.**
 
 ![Dashboard, dark theme](docs/screenshots/01-dashboard-dark-en.jpg)
 
@@ -14,16 +14,18 @@ for the exact list of tested and untested paths.
 
 ## What the application does
 
-| Area | State in 0.2.0 |
+| Area | State in 0.3.0 |
 |---|---|
 | Graphical application `lrd-desktop` (Slint, software renderer) | Implemented; smoke scenario executed under X11 (Xephyr/Xvfb); CI runs fmt, clippy, build and tests on Linux and Windows |
 | Dashboard, device discovery list, trusted/favorite/recent devices, manual IP connect | Implemented; wired to the real backend |
 | Connection workflow: approval prompt, password, 6-digit pairing, trusted device, unattended access | Implemented and exercised in real host/controller sessions |
 | Remote viewer: live frames, mouse/keyboard input, fullscreen, scaling, monitor selection, quality/FPS controls, clipboard, file transfer, chat, recording, reconnect/disconnect, session metrics | Implemented in the GUI and connected to the real session backend |
 | Host control screen: enable/disable hosting, incoming approval dialog, trust/block/revoke, permissions, unattended settings, security log, active sessions | Implemented |
-| Settings: device name, language (English/Persian RTL), theme (dark/light/system), network port, security/password/permissions/clipboard/files, streaming (FPS/quality/bitrate), audio notice, diagnostics, startup, About | Implemented; changes persist to the config file. Global hotkeys, OS notifications and log-management UI are not implemented. |
+| Settings: device name, language (English/Persian RTL), theme (dark/light/system), network port, security/password/permissions/clipboard/files, streaming (FPS/quality/bitrate), audio notice, diagnostics, startup, About | Implemented; changes persist to the config file. Viewer-local shortcuts (F11 fullscreen, Ctrl+Alt+R release keys) exist; global OS hotkeys, OS notifications and a log-management UI are not implemented (log management is available in the CLI). |
 | System tray: open, start/stop hosting, status, settings, quit | Implemented with Slint's tray API; with `--no-tray` or no tray the window still works and closing it quits the application cleanly |
-| File transfer (upload and download, one transfer at a time, progress, SHA-256, no overwrite, path sanitization, size limits) | Implemented; loopback integration tests for upload/download/reject; transfers are not cancellable in 0.2.0; GUI upload/download handlers wired |
+| File transfer (upload and download, one transfer at a time, progress, SHA-256, no overwrite, path sanitization, size limits, cancel) | Implemented; loopback integration and hardening tests cover upload, download, reject, concurrency, cancel, preamble mismatch and checksum failure; resume is not supported (rejected with `resume_not_supported`); GUI upload/download handlers wired |
+| Privacy mode (host-side frame suppression) | Implemented: while enabled the host sends black frames to the controller only; the physical monitor is not blanked and local input keeps working. Loopback test covers live toggling. |
+| Remote display resolution change | Implemented for Linux X11 via RandR (`SetResolution` protocol message, GUI viewer control and CLI); Windows returns `resolution_unsupported`. Tested with an injected resolution callback and validated against Xephyr, not on physical monitors. |
 | Automatic reconnect with bounded exponential backoff (5 attempts: 1,2,4,8,16 s) | Implemented in `lrd-core::reconnect` and used by the GUI controller; not after deliberate disconnect or auth failure |
 | Clipboard sync on Linux X11 | Implemented (`x11_clipboard.rs`, X11 selection protocol with a background thread); tested in-process on Xvfb/Xephyr |
 | Clipboard sync on Windows | Implemented with Win32 clipboard APIs; built and unit-tested on the Windows CI runner, not run on a physical Windows desktop here |
@@ -32,6 +34,7 @@ for the exact list of tested and untested paths.
 | Screen capture / input: Linux X11 (XShm/GetImage, XTest, RandR), Windows (GDI BitBlt, SendInput, EnumDisplayMonitors) | Implemented; X11 capture/input tested against Xephyr (virtual X11), not a physical monitor; Windows code built and tested on the CI runner, not exercised on a Windows desktop |
 | Video: MJPEG, fragmentation over QUIC datagrams, adaptive quality/scale/FPS, dropped-frame handling | Implemented and tested |
 | Audio streaming | **Not implemented.** The permission bit and config flag exist; there is no capture/playback pipeline and no working audio UI control. |
+| Key/mouse release on disconnect | Implemented: host releases all held keys/buttons when a session ends, the controller can send `ReleaseInput` (GUI button, canvas focus loss, Ctrl+Alt+R, CLI `release`), and input errors release held state. |
 | H.264 / HEVC / AV1, hardware encoders | **Not implemented.** Protocol enum values exist; negotiation only accepts MJPEG and reports unsupported codecs clearly. |
 | Wayland screen capture / input (XDG Desktop Portal + PipeWire) | **Not implemented.** Wayland is detected and reported with a clear message; XWayland is not used to bypass Wayland's security model. |
 | OS keyring / Secret Service | **Not implemented.** Linux uses a 0600 identity file; Windows uses DPAPI for the identity. |
@@ -45,7 +48,7 @@ Packages and installers are produced by the scripts in `packaging/` (and built a
 GitHub Actions artifacts). See [INSTALLATION.md](INSTALLATION.md) for exact steps on
 Linux Mint 22.3 Cinnamon, Ubuntu, Windows 10 and Windows 11.
 
-- **Debian/Ubuntu/Mint**: `sudo apt install ./lrd_0.2.0_amd64.deb`, then start
+- **Debian/Ubuntu/Mint**: `sudo apt install ./lrd_0.3.0_amd64.deb`, then start
   **Local Remote Desktop** from the menu (or run `lrd-desktop`).
 - **Running from source**: `cargo build --release --workspace`, then
   `./target/release/lrd-desktop`.
@@ -75,9 +78,10 @@ Detailed instructions: [USER_GUIDE.md](USER_GUIDE.md),
 cargo build --release --workspace        # lrd-desktop, lrd, lrdd
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features    # 80 tests; GUI smoke and X11 tests need DISPLAY
+cargo test --workspace --all-features    # automated tests; GUI smoke and X11 tests need DISPLAY
 xvfb-run -a cargo test --workspace --all-features   # headless Linux
 cargo audit                              # 0 vulnerabilities (see TESTING.md for warnings)
+python3 tools/make_release_metadata.py --out packaging/out <files>  # SHA256SUMS, SBOM, licenses
 packaging/linux/build-deb.sh             # .deb
 packaging/linux/build-appimage.sh        # AppImage
 packaging/linux/build-rpm.sh             # RPM (needs rpmbuild)
@@ -108,7 +112,9 @@ Read [SECURITY.md](SECURITY.md) before exposing a host on an untrusted network.
   development environment; CI compiles and tests Windows code but cannot test its
   interactive desktop capture. Manual steps are in [TESTING.md](TESTING.md).
 - Binaries and installers are unsigned.
-- File transfers cannot be cancelled once started; only one transfer runs at a time.
+- File transfer resume is not supported; only one transfer runs at a time per session.
+- Privacy mode blacks out the frames sent to the controller only; it does not turn off the physical monitor.
+- Remote resolution change is implemented on Linux X11 only; on Windows it reports unsupported.
 - Installers/packages (`.deb`, AppImage, RPM, portable ZIP, Inno Setup) are built by
   CI as unsigned artifacts; installation was not exercised on a clean Windows VM or
   physical Linux desktop in the development environment.
@@ -141,6 +147,6 @@ OFL notice. Do not redistribute the combined graphical application under MIT onl
 - [BUILD.md](BUILD.md) · [TESTING.md](TESTING.md) · [docs/PACKAGING.md](docs/PACKAGING.md)
 - [ARCHITECTURE.md](ARCHITECTURE.md) · [TECHNOLOGY_DECISIONS.md](TECHNOLOGY_DECISIONS.md)
 - [PERFORMANCE.md](PERFORMANCE.md) · [CHANGELOG.md](CHANGELOG.md) ·
-  [docs/RELEASE_NOTES_0.2.0.md](docs/RELEASE_NOTES_0.2.0.md)
+  [docs/RELEASE_NOTES_0.3.0.md](docs/RELEASE_NOTES_0.3.0.md) · [docs/RELEASE_NOTES_0.2.0.md](docs/RELEASE_NOTES_0.2.0.md)
 - [docs/PLATFORM_LIMITS.md](docs/PLATFORM_LIMITS.md) · [docs/AUDIT.md](docs/AUDIT.md) ·
   [docs/NAMING.md](docs/NAMING.md) · [CONTRIBUTING.md](CONTRIBUTING.md)

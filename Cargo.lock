@@ -2791,7 +2791,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lrd"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "hex",
@@ -2807,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "lrd-codec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jpeg-encoder",
  "lrd-proto",
@@ -2817,9 +2817,10 @@ dependencies = [
 
 [[package]]
 name = "lrd-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hex",
+ "libc",
  "lrd-codec",
  "lrd-crypto",
  "lrd-net",
@@ -2836,7 +2837,7 @@ dependencies = [
 
 [[package]]
 name = "lrd-crypto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "ed25519-dalek",
@@ -2850,7 +2851,7 @@ dependencies = [
 
 [[package]]
 name = "lrd-gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "lrd-codec",
@@ -2866,7 +2867,7 @@ dependencies = [
 
 [[package]]
 name = "lrd-net"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hex",
  "lrd-crypto",
@@ -2883,7 +2884,7 @@ dependencies = [
 
 [[package]]
 name = "lrd-platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "lrd-proto",
@@ -2894,7 +2895,7 @@ dependencies = [
 
 [[package]]
 name = "lrd-proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2902,7 +2903,7 @@ dependencies = [
 
 [[package]]
 name = "lrdd"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "hex",
@@ -4215,8 +4216,6 @@ dependencies = [
 [[package]]
 name = "ring"
 version = "0.17.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
 dependencies = [
  "cc",
  "cfg-if",

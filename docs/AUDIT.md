@@ -7,7 +7,8 @@
 > and are **no longer current**. Current state is documented in `README.md`,
 > `TESTING.md`, `SECURITY.md`, `docs/PLATFORM_LIMITS.md`, `docs/PACKAGING.md` and
 > the completion sections at the end of this file. Section 9 records 0.2.0 status;
-> section 10 records the final 0.2.0 hardening (2026-12-25).
+> section 10 records the final 0.2.0 hardening (2026-12-25); section 11 records
+> the 0.3.0 hardening and completion release (2026-12-25).
 
 Date: 2026-12-23. This audit reviews commit `14931a3` as found on branch
 `freebuff/a365cbe7698f94fd829d341a` of `Hesam-259/Local-Remote-Desktop`.
@@ -214,3 +215,44 @@ Still not implemented / not verified (exact reasons in `docs/PLATFORM_LIMITS.md`
 PipeWire capture/input, Secret Service keyring, global hotkeys/notifications/log
 management UI, real Windows/Linux hardware runtime checks, two-machine LAN tests,
 clean-VM installer runs, signed artifacts, and a professional penetration test.
+
+## 11. 0.3.0 hardening and completion (2026-12-25)
+
+Protocol version 2. Fixed and completed in this phase:
+- **Host authentication concurrency:** approval runs without the shared lock, is
+  bounded (4 prompts, 60 s timeout, cancelled on disconnect/shutdown), and the
+  decision re-reads live policy before committing. Blocking or revoking during a
+  prompt ends the session. Tests cover parallel approvals and policy change during
+  approval.
+- **Resource bounds:** 16 concurrent connections, bounded rate-limiter table
+  (1024 entries), bounded control-line buffer on transport/client/host, chat capped
+  at 4096 bytes, bounded clipboard reads (4 MiB, UTF-16 parser).
+- **File transfer:** `LRDFILE2` 16-byte preamble bound to the transfer id, single
+  active transfer with explicit slot lifecycle, `FileCancel`, `FileDone` on every
+  outcome, resume rejected (`resume_not_supported`), checksum/size/extra-data checks,
+  safe receiver (`create_new`, Unix `openat`/`linkat`, Windows `hard_link`) with no
+  leftover final files on failure. Hardening tests cover resume rejection,
+  concurrency, cancel, preamble mismatch, checksum failure, recovery and download.
+- **Input and display:** permission and platform errors reported (deduplicated),
+  held state released on error/disconnect/`ReleaseInput`; monitor selection
+  validates ids; resolution change is validated 320–7680 and verified against the
+  re-enumerated monitor; Linux X11 RandR, Windows returns `resolution_unsupported`.
+- **Privacy mode:** black frames to the controller only; physical monitor is not
+  blanked. Live toggle test included.
+- **Platform safety:** X11 visual/pixel-format conversion with validation; Windows
+  capture uses RAII GDI objects and top-down DIB; Windows clipboard uses RAII handles
+  and bounded sizes. Windows cross-check found and fixed a wrong `GlobalFree` import.
+- **GUI/CLI completion:** non-blocking controller loop with task-based transfers,
+  list and clipboard timeouts; recording refuses overwrite, stops on write error
+  and fsyncs; log management (`lrd logs --clear/--rotate/--search/--export/--json`,
+  `lrdd --clear-logs/--rotate-logs/--export-logs`); viewer-local F11 and Ctrl+Alt+R.
+- **CI/release:** actions pinned to commit SHAs; checksummed packages, Cargo.lock
+  SBOM and bundled license notices; checksums verified in CI.
+- **Verification:** fmt, clippy `-D warnings`, 113 tests passing, release build,
+  `cargo audit` (0 vulnerabilities, 8 documented warnings), Windows
+  `cargo check` with a local ring build stub. No real Windows/Linux hardware or
+  two-machine LAN run; no clean-VM installer test; no professional pen test.
+
+Still not implemented (unchanged): audio, H.264/HEVC/AV1 and hardware codecs,
+Wayland portal/PipeWire, OS keyring, global OS hotkeys/notifications and
+log-management GUI, transfer resume, signed packages.

@@ -385,6 +385,7 @@ fn sync_config_props(app: &AppInner) {
     ui.set_cfg_clipboard(cfg.clipboard_sync);
     ui.set_cfg_file_transfer(cfg.file_transfer_enabled);
     ui.set_cfg_startup(cfg.startup_enabled);
+    ui.set_cfg_privacy(cfg.privacy_mode);
     ui.set_cfg_recording(cfg.recording_enabled);
     let (c, cl, f, d, s) = permission_toggles(cfg.default_permissions);
     ui.set_dp_view(true);
@@ -716,7 +717,7 @@ fn start_host(app: &Rc<AppInner>) {
         cfg,
         paths: app.paths.clone(),
         approver,
-        backend: app.backend_choice,
+        backend: app.backend_choice.clone(),
         audit: app.audit.clone(),
         events: Some(events),
         live_cfg: Some(app.cfg.clone()),
@@ -2200,6 +2201,28 @@ impl AppInner {
         send_cmd(self, SessionCmd::RecordToggle);
     }
 
+    fn handle_viewer_apply_resolution(&self) {
+        if let Some(ui) = self.ui() {
+            let w = ui.get_viewer_res_w().trim().parse::<u32>();
+            let h = ui.get_viewer_res_h().trim().parse::<u32>();
+            match (w, h) {
+                (Ok(w), Ok(h))
+                    if (lrd_proto::MIN_RESOLUTION..=lrd_proto::MAX_RESOLUTION).contains(&w)
+                        && (lrd_proto::MIN_RESOLUTION..=lrd_proto::MAX_RESOLUTION).contains(&h) =>
+                {
+                    send_cmd(
+                        self,
+                        SessionCmd::SetResolution {
+                            width: w,
+                            height: h,
+                        },
+                    );
+                }
+                _ => toast_key(self, "err_invalid_value", "", true),
+            }
+        }
+    }
+
     fn handle_viewer_apply_bitrate(&self) {
         if let Some(ui) = self.ui() {
             match ui.get_viewer_bitrate_setting().trim().parse::<u32>() {
@@ -2304,6 +2327,7 @@ impl AppInner {
                 "clipboard" => cfg.clipboard_sync = value,
                 "file_transfer" => cfg.file_transfer_enabled = value,
                 "recording" => cfg.recording_enabled = value,
+                "privacy" => cfg.privacy_mode = value,
                 "startup" => match set_autostart(value) {
                     Ok(()) => cfg.startup_enabled = value,
                     Err(_) => {
@@ -2890,6 +2914,18 @@ fn wire_callbacks(app: &Rc<AppInner>, ui: &AppWindow) {
     {
         let a = app.clone();
         ui.on_viewer_lock(move || send_cmd(&a, SessionCmd::Lock));
+    }
+    {
+        let a = app.clone();
+        ui.on_viewer_cancel_transfer(move || send_cmd(&a, SessionCmd::CancelTransfer));
+    }
+    {
+        let a = app.clone();
+        ui.on_viewer_release_keys(move || send_cmd(&a, SessionCmd::ReleaseKeys));
+    }
+    {
+        let a = app.clone();
+        ui.on_viewer_apply_resolution(move || a.handle_viewer_apply_resolution());
     }
 }
 

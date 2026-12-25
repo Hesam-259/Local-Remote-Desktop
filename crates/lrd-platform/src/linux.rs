@@ -9,13 +9,14 @@
 
 pub use crate::x11_clipboard::X11Clipboard;
 
+use crate::pixel::{convert_to_rgba, ByteOrder, PixelFormat};
 use crate::{Capture, Input, PlatformError};
 use lrd_proto::{Key, MonitorInfo, MouseButton, RawFrame};
 use std::collections::{HashMap, HashSet};
 use x11rb::connection::{Connection, RequestConnection};
-use x11rb::protocol::randr::ConnectionExt as RandrExt;
+use x11rb::protocol::randr::{ConnectionExt as RandrExt, ModeInfo, Rotation};
 use x11rb::protocol::shm::ConnectionExt as ShmExt;
-use x11rb::protocol::xproto::{ConnectionExt as XprotoExt, ImageFormat, Window};
+use x11rb::protocol::xproto::{ConnectionExt as XprotoExt, ImageFormat, ImageOrder, Window};
 use x11rb::protocol::xtest::{self, ConnectionExt as XtestExt};
 use x11rb::rust_connection::RustConnection;
 
@@ -80,8 +81,7 @@ impl Drop for ShmSegment {
 pub struct X11Capture {
     conn: RustConnection,
     root: Window,
-    red_mask: u32,
-    blue_mask: u32,
+    format: PixelFormat,
     shm_ok: bool,
     shm: Option<(ShmSegment, u32)>,
 }
@@ -90,20 +90,48 @@ impl X11Capture {
     pub fn new() -> Result<Self, PlatformError> {
         let (conn, screen_num) = RustConnection::connect(None)
             .map_err(|e| PlatformError::Unsupported(format!("cannot open X11 display: {e}")))?;
-        let screen = &conn.setup().roots[screen_num];
+        let setup = conn.setup();
+        let screen = &setup.roots[screen_num];
         let root = screen.root;
-        // Find the visual info for the root window to learn the channel order.
-        let mut red_mask = 0xff0000;
-        let mut blue_mask = 0xff;
+        // Find the visual used by the root window to learn its color masks.
+        let mut masks = None;
         'outer: for depth in &screen.allowed_depths {
             for visual in &depth.visuals {
                 if visual.visual_id == screen.root_visual {
-                    red_mask = visual.red_mask;
-                    blue_mask = visual.blue_mask;
+                    masks = Some((visual.red_mask, visual.green_mask, visual.blue_mask));
                     break 'outer;
                 }
             }
         }
+        let (red_mask, green_mask, blue_mask) = masks.ok_or_else(|| {
+            PlatformError::Unsupported("X11 root visual was not found in the screen setup".into())
+        })?;
+        // The wire format of ZPixmap images is described by the pixmap
+        // format matching the root depth (bits per pixel, scanline padding).
+        let pf = setup
+            .pixmap_formats
+            .iter()
+            .find(|f| f.depth == screen.root_depth)
+            .ok_or_else(|| {
+                PlatformError::Unsupported(format!(
+                    "no X11 pixmap format for root depth {}",
+                    screen.root_depth
+                ))
+            })?;
+        let byte_order = if setup.image_byte_order == ImageOrder::LSB_FIRST {
+            ByteOrder::LsbFirst
+        } else {
+            ByteOrder::MsbFirst
+        };
+        let format = PixelFormat {
+            bits_per_pixel: pf.bits_per_pixel,
+            scanline_pad: pf.scanline_pad,
+            byte_order,
+            red_mask,
+            green_mask,
+            blue_mask,
+        };
+        format.validate()?;
         let shm_ok = conn
             .extension_information(x11rb::protocol::shm::X11_EXTENSION_NAME)
             .ok()
@@ -117,52 +145,16 @@ impl X11Capture {
         Ok(X11Capture {
             conn,
             root,
-            red_mask,
-            blue_mask,
+            format,
             shm_ok,
             shm: None,
         })
     }
 
-    fn image_to_rgba(&self, data: &[u8], width: u32, height: u32) -> RawFrame {
-        let n = (width as usize) * (height as usize);
-        let mut out = Vec::with_capacity(n * 4);
-        match (self.red_mask, self.blue_mask) {
-            (0xff0000, 0xff) => {
-                // BGRX (most common depth-24 truecolor layout).
-                for px in data.as_chunks::<4>().0.iter().take(n) {
-                    out.extend_from_slice(&[px[2], px[1], px[0], 255]);
-                }
-            }
-            (0xff, 0xff0000) => {
-                for px in data.as_chunks::<4>().0.iter().take(n) {
-                    out.extend_from_slice(&[px[0], px[1], px[2], 255]);
-                }
-            }
-            _ => {
-                // Generic mask extraction.
-                for px in data.as_chunks::<4>().0.iter().take(n) {
-                    let v = u32::from_ne_bytes([px[0], px[1], px[2], px[3]]);
-                    let r = extract_mask(v, self.red_mask);
-                    let g = extract_mask(v, 0xff00);
-                    let b = extract_mask(v, self.blue_mask);
-                    out.extend_from_slice(&[r, g, b, 255]);
-                }
-            }
-        }
-        RawFrame::new(width, height, out)
+    /// Pixel format used for capture (exposed for diagnostics/tests).
+    pub fn pixel_format(&self) -> PixelFormat {
+        self.format
     }
-}
-
-fn extract_mask(v: u32, mask: u32) -> u8 {
-    if mask == 0 {
-        return 0;
-    }
-    let shift = mask.trailing_zeros();
-    let bits = mask.count_ones();
-    let raw = (v & mask) >> shift;
-    let max = if bits >= 8 { 255 } else { (1u32 << bits) - 1 };
-    ((raw * 255) / max.max(1)) as u8
 }
 
 impl Capture for X11Capture {
@@ -251,7 +243,11 @@ impl Capture for X11Capture {
                 "unsupported monitor size {w}x{h}"
             )));
         }
-        let needed = (w as usize) * (h as usize) * 4;
+        self.format.validate()?;
+        let needed = self
+            .format
+            .buffer_size(w, h)
+            .ok_or_else(|| PlatformError::Other("monitor image is too large".into()))?;
 
         if self.shm_ok {
             let recreate = match &self.shm {
@@ -296,11 +292,11 @@ impl Capture for X11Capture {
                     // SAFETY: the server filled `needed` bytes in the attached
                     // segment. The buffer stays alive until we finish copying.
                     let slice = unsafe { std::slice::from_raw_parts(seg.addr, needed) };
-                    return Ok(self.image_to_rgba(slice, w, h));
+                    let rgba = convert_to_rgba(slice, w, h, &self.format)?;
+                    return Ok(RawFrame::new(w, h, rgba));
                 }
-                Err(e) => {
+                Err(_) => {
                     // Fall through to GetImage on protocol errors.
-                    let _ = e;
                 }
             }
         }
@@ -319,14 +315,125 @@ impl Capture for X11Capture {
             .map_err(other("get_image"))?
             .reply()
             .map_err(other("get_image reply"))?;
-        if reply.data.len() < needed {
-            return Err(PlatformError::Other(format!(
-                "GetImage returned {} bytes, expected {needed}",
-                reply.data.len()
-            )));
-        }
-        Ok(self.image_to_rgba(&reply.data, w, h))
+        let rgba = convert_to_rgba(&reply.data, w, h, &self.format)?;
+        Ok(RawFrame::new(w, h, rgba))
     }
+}
+
+/// Change the resolution of one RandR monitor by switching its CRTC to a
+/// matching mode (creating the mode when the server offers none).
+pub fn set_resolution(monitor_id: u32, width: u32, height: u32) -> Result<(), PlatformError> {
+    let (conn, screen_num) = RustConnection::connect(None)
+        .map_err(|e| PlatformError::Unsupported(format!("cannot open X11 display: {e}")))?;
+    let root = conn.setup().roots[screen_num].root;
+    if conn
+        .extension_information(x11rb::protocol::randr::X11_EXTENSION_NAME)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return Err(PlatformError::Unsupported(
+            "the X server has no RandR extension".into(),
+        ));
+    }
+    let mon_reply = conn
+        .randr_get_monitors(root, true)
+        .map_err(other("randr get_monitors"))?
+        .reply()
+        .map_err(other("randr get_monitors reply"))?;
+    let monitor = mon_reply
+        .monitors
+        .iter()
+        .enumerate()
+        .find(|(idx, m)| *idx == monitor_id as usize && m.width > 0 && m.height > 0)
+        .map(|(_, m)| m)
+        .ok_or(PlatformError::NoSuchMonitor(monitor_id))?;
+    let output = *monitor.outputs.first().ok_or_else(|| {
+        PlatformError::Unsupported("the selected monitor has no RandR output".into())
+    })?;
+    let resources = conn
+        .randr_get_screen_resources(root)
+        .map_err(other("randr get_screen_resources"))?
+        .reply()
+        .map_err(other("randr get_screen_resources reply"))?;
+    let output_info = conn
+        .randr_get_output_info(output, resources.config_timestamp)
+        .map_err(other("randr get_output_info"))?
+        .reply()
+        .map_err(other("randr get_output_info reply"))?;
+    if output_info.crtc == 0 {
+        return Err(PlatformError::Unsupported(
+            "the RandR output is not connected to a CRTC".into(),
+        ));
+    }
+    let crtc = output_info.crtc;
+    let crtc_info = conn
+        .randr_get_crtc_info(crtc, resources.config_timestamp)
+        .map_err(other("randr get_crtc_info"))?
+        .reply()
+        .map_err(other("randr get_crtc_info reply"))?;
+    let rot = u16::from(crtc_info.rotation);
+    let rotate90 = u16::from(Rotation::ROTATE90);
+    let rotate270 = u16::from(Rotation::ROTATE270);
+    if rot & rotate90 != 0 || rot & rotate270 != 0 {
+        return Err(PlatformError::Unsupported(
+            "changing the resolution of a rotated display is not supported".into(),
+        ));
+    }
+    let wanted_w = width as u16;
+    let wanted_h = height as u16;
+    let mode = if let Some(m) = resources
+        .modes
+        .iter()
+        .find(|m| m.width == wanted_w && m.height == wanted_h)
+    {
+        m.id
+    } else {
+        let mode_info = ModeInfo {
+            id: 0,
+            width: wanted_w,
+            height: wanted_h,
+            dot_clock: 0,
+            hsync_start: 0,
+            hsync_end: 0,
+            htotal: 0,
+            hskew: 0,
+            vsync_start: 0,
+            vsync_end: 0,
+            vtotal: 0,
+            name_len: 0,
+            mode_flags: Default::default(),
+        };
+        let name = format!("{width}x{height}");
+        let reply = conn
+            .randr_create_mode(root, mode_info, name.as_bytes())
+            .map_err(other("randr create_mode"))?
+            .reply()
+            .map_err(other("randr create_mode reply"))?;
+        reply.mode
+    };
+    let cookie = conn
+        .randr_set_crtc_config(
+            crtc,
+            x11rb::CURRENT_TIME,
+            resources.config_timestamp,
+            crtc_info.x,
+            crtc_info.y,
+            mode,
+            crtc_info.rotation,
+            &[output],
+        )
+        .map_err(other("randr set_crtc_config"))?
+        .reply()
+        .map_err(other("randr set_crtc_config reply"))?;
+    if cookie.status != x11rb::protocol::randr::SetConfig::SUCCESS {
+        return Err(PlatformError::Other(format!(
+            "X server refused the resolution change (status {:?})",
+            cookie.status
+        )));
+    }
+    let _ = conn.flush();
+    Ok(())
 }
 
 pub struct X11Input {

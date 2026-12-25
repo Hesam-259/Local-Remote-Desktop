@@ -89,6 +89,11 @@ pub struct Config {
     pub favorites: Vec<String>,
     #[serde(default)]
     pub startup_enabled: bool,
+    /// Privacy mode: while enabled, remote sessions receive a black frame
+    /// instead of the real screen. The local user always sees active
+    /// sessions; this does not black out the physical monitor.
+    #[serde(default)]
+    pub privacy_mode: bool,
     #[serde(default = "default_fps")]
     pub max_fps: u32,
     #[serde(default = "default_bitrate")]
@@ -161,6 +166,7 @@ impl Default for Config {
             share_dir: None,
             favorites: Vec::new(),
             startup_enabled: false,
+            privacy_mode: false,
             max_fps: default_fps(),
             max_bitrate_kbps: default_bitrate(),
             jpeg_quality: default_quality(),
@@ -531,10 +537,13 @@ impl FileLogger {
         if let Some(parent) = self.path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        // Cap the file at about 5 MiB: rotate to .1 once.
+        // Cap the file at about 5 MiB: rotate .1 -> .2 and current -> .1.
         if let Ok(meta) = std::fs::metadata(&self.path) {
             if meta.len() > 5 * 1024 * 1024 {
-                let _ = std::fs::rename(&self.path, self.path.with_extension("log.1"));
+                let rot1 = self.path.with_extension("log.1");
+                let rot2 = self.path.with_extension("log.2");
+                let _ = std::fs::rename(&rot1, &rot2);
+                let _ = std::fs::rename(&self.path, &rot1);
             }
         }
         if let Ok(mut f) = std::fs::OpenOptions::new()

@@ -33,9 +33,11 @@ operations return `permission_denied` and are logged.
 - **control** allows input injection. Grant it only to devices you trust.
 - **files** allows uploads to the receive folder and download of requested files;
   one transfer at a time per session (`transfer_in_progress` for a second offer),
-  no cancel/resume in 0.2.0.
+  cancel is supported (`FileCancel`); resume is rejected with `resume_not_supported`.
 - **system** allows actions such as locking the remote workstation where supported.
-- **audio** exists in the protocol but audio streaming is not implemented in 0.2.0.
+- **display** allows monitor selection and resolution changes (Linux X11 only;
+  Windows reports `resolution_unsupported`).
+- **audio** exists in the protocol but audio streaming is not implemented in 0.3.0.
 
 ## 4. Trust, block, revoke
 
@@ -51,8 +53,13 @@ operations return `permission_denied` and are logged.
 The Host page and Diagnostics show recent security events. The audit log records
 authentication results, approvals/rejections, blocks/revocations, session starts/ends
 and file transfers. It never records passwords, private keys, clipboard contents or
-file contents. The log is rotated to a bounded size. Search/filter/export/clear UI is
-not implemented in 0.2.0; use `lrd logs` to view events from the CLI.
+file contents. The log rotates by size. There is no log-management page in the GUI;
+use the CLI for management: `lrd logs --limit N`, `lrd logs --search TEXT`,
+`lrd logs --json`, `lrd logs --export FILE`, `lrd logs --rotate`, `lrd logs --clear`.
+The headless agent accepts `lrdd --clear-logs`, `--rotate-logs` and `--export-logs FILE`.
+
+**Privacy mode** (Host page or config `privacy_mode`) sends solid black frames to the
+controller only. It does not blank the physical monitor and does not block local input.
 
 ## 6. Linux hosting notes
 
@@ -60,7 +67,7 @@ not implemented in 0.2.0; use `lrd logs` to view events from the CLI.
   XShm/GetImage, XTest and RandR and enumerates monitors.
 - On Wayland the application reports that native capture is not implemented and does
   not bypass the compositor's security boundary or use XWayland as a hidden capture
-  path. XDG Desktop Portal + PipeWire is not implemented in 0.2.0.
+  path. XDG Desktop Portal + PipeWire is not implemented in 0.3.0.
 - Install the `.deb` for desktop entry, icons and the optional user service example
   `lrd-host.service` (`systemctl --user enable --now lrd-host.service`). Do not enable
   the service and the GUI host at the same time on the same port.

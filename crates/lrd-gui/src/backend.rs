@@ -4,7 +4,7 @@
 //! Slint UI directly; all results are sent to the UI thread as [`UiMsg`].
 
 use lrd_core::auth::{ApprovalRequest, Approver};
-use lrd_core::client::{self, ClientError, ClientEvent, ConnectParams, Recording};
+use lrd_core::client::{self, ClientError, ClientEvent, ClientSession, ConnectParams, Recording};
 use lrd_core::config::{unix_now, Config, Paths};
 use lrd_core::host::HostEvent;
 use lrd_core::reconnect::ReconnectPolicy;
@@ -15,7 +15,7 @@ use lrd_proto::{
     RemoteFileEntry,
 };
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -202,6 +202,9 @@ pub enum SessionCmd {
     Download { name: String, dir: String },
     SendFile(String),
     SelectMonitor(u32),
+    SetResolution { width: u32, height: u32 },
+    ReleaseKeys,
+    CancelTransfer,
     Lock,
     RecordToggle,
     Disconnect,
@@ -683,20 +686,107 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 // Controller session task
 // ---------------------------------------------------------------------------
 
-async fn wait_or_disconnect(
-    cmd_rx: &mut tmpsc::UnboundedReceiver<SessionCmd>,
-    delay: Duration,
-) -> bool {
-    let deadline = tokio::time::Instant::now() + delay;
-    loop {
-        tokio::select! {
-            _ = tokio::time::sleep_until(deadline) => return true,
-            c = cmd_rx.recv() => match c {
-                Some(SessionCmd::Disconnect) | None => return false,
-                Some(_) => {}
-            }
+enum InternalMsg {
+    UploadPrepared {
+        transfer_id: u64,
+        path: PathBuf,
+        name: String,
+        size: u64,
+        sha256: String,
+    },
+    PrepFailed {
+        transfer_id: u64,
+        error: String,
+    },
+    UploadResult {
+        transfer_id: u64,
+        result: Result<(), String>,
+    },
+    DownloadResult {
+        transfer_id: u64,
+        result: Result<PathBuf, String>,
+    },
+}
+
+enum TransferState {
+    PreparingUpload {
+        id: u64,
+        name: String,
+        cancel: Arc<AtomicBool>,
+    },
+    AwaitAccept {
+        id: u64,
+        name: String,
+        path: PathBuf,
+        size: u64,
+        cancel: Arc<AtomicBool>,
+    },
+    Uploading {
+        id: u64,
+        name: String,
+        cancel: Arc<AtomicBool>,
+        task: tokio::task::JoinHandle<()>,
+    },
+    DownloadRequested {
+        id: u64,
+        name: String,
+        dir: PathBuf,
+        cancel: Arc<AtomicBool>,
+        deadline: Instant,
+    },
+    Downloading {
+        id: u64,
+        name: String,
+        cancel: Arc<AtomicBool>,
+        task: tokio::task::JoinHandle<()>,
+    },
+}
+
+impl TransferState {
+    fn id(&self) -> u64 {
+        match self {
+            TransferState::PreparingUpload { id, .. }
+            | TransferState::AwaitAccept { id, .. }
+            | TransferState::Uploading { id, .. }
+            | TransferState::DownloadRequested { id, .. }
+            | TransferState::Downloading { id, .. } => *id,
         }
     }
+    fn cancel_flag(&self) -> Arc<AtomicBool> {
+        match self {
+            TransferState::PreparingUpload { cancel, .. }
+            | TransferState::AwaitAccept { cancel, .. }
+            | TransferState::Uploading { cancel, .. }
+            | TransferState::DownloadRequested { cancel, .. }
+            | TransferState::Downloading { cancel, .. } => cancel.clone(),
+        }
+    }
+    fn abort(self) {
+        self.cancel_flag().store(true, Ordering::SeqCst);
+        if let TransferState::Uploading { task, .. } | TransferState::Downloading { task, .. } =
+            self
+        {
+            task.abort();
+        }
+    }
+}
+
+fn show_transfer_error(shared: &Shared, id: u64, name: &str, reason: String) {
+    if reason.to_lowercase().contains("cancel") {
+        shared.send(UiMsg::ToastKey {
+            key: "transfer_cancelled".into(),
+            detail: name.to_string(),
+            error: false,
+        });
+    } else {
+        shared.send(UiMsg::ToastKey {
+            key: "file_failed".into(),
+            detail: format!("{name}: {reason}"),
+            error: true,
+        });
+    }
+    shared.send(UiMsg::ClearProgress);
+    let _ = id;
 }
 
 /// Run one controller connection attempt sequence, including bounded
@@ -843,24 +933,38 @@ pub async fn controller_task(
             paired: session.paired,
             addr_key: sock.to_string(),
         });
-        let monitors: Vec<MonitorRowData> = session
-            .server_hello_monitors
-            .iter()
-            .map(|m| MonitorRowData {
-                id: m.id,
-                label: monitor_label(m),
-            })
-            .collect();
-        shared.send(UiMsg::ViewerInfo {
-            peer_name: peer_name.clone(),
-            peer_id: peer_id.clone(),
-            perms: session.permissions.names().join(","),
-            codec: format!("{:?}", session.codec).to_uppercase(),
-            session_id: session.session_id.clone(),
-            monitors,
-            monitor_id: session.monitor.id,
-            monitor_name: monitor_label(&session.monitor),
-        });
+        let mut server_monitors = session.server_hello_monitors.clone();
+        let monitor_rows = |list: &[MonitorInfo]| -> Vec<MonitorRowData> {
+            list.iter()
+                .map(|m| MonitorRowData {
+                    id: m.id,
+                    label: monitor_label(m),
+                })
+                .collect()
+        };
+        let send_viewer_info = |shared: &Shared,
+                                session: &ClientSession,
+                                monitors: &[MonitorInfo],
+                                monitor: &MonitorInfo| {
+            shared.send(UiMsg::ViewerInfo {
+                peer_name: peer_name.clone(),
+                peer_id: peer_id.clone(),
+                perms: session.permissions.names().join(","),
+                codec: format!("{:?}", session.codec).to_uppercase(),
+                session_id: session.session_id.clone(),
+                monitors: monitors
+                    .iter()
+                    .map(|m| MonitorRowData {
+                        id: m.id,
+                        label: monitor_label(m),
+                    })
+                    .collect(),
+                monitor_id: monitor.id,
+                monitor_name: monitor_label(monitor),
+            });
+        };
+        let _ = monitor_rows;
+        send_viewer_info(&shared, &session, &server_monitors, &session.monitor);
         shared.send(UiMsg::ViewerState {
             state: VIEWER_CONNECTED,
             status_key: "connected".into(),
@@ -873,16 +977,127 @@ pub async fn controller_task(
             height: session.frame_height,
         });
 
+        let (itx, mut irx) = tmpsc::unbounded_channel::<InternalMsg>();
         let mut recording: Option<Recording> = None;
         let mut local_clip: Option<Box<dyn Clipboard>> = lrd_platform::open_clipboard();
         let mut frames: u32 = 0;
         let mut bytes: u64 = 0;
         let mut stat_at = Instant::now();
         let mut last_dims = (session.frame_width, session.frame_height);
+        let mut transfer: Option<TransferState> = None;
+        let mut pending_list: Option<(u64, Instant)> = None;
+        let mut pending_clip: Option<Instant> = None;
         let end: SessionEnd;
+
+        let mut slow_tick = tokio::time::interval(Duration::from_millis(500));
+        slow_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             tokio::select! {
+                internal = irx.recv() => {
+                    match internal {
+                        Some(InternalMsg::UploadPrepared { transfer_id, path, name, size, sha256 }) => {
+                            if transfer.as_ref().map(|t| t.id()) == Some(transfer_id) {
+                                match session.send(&ControlMessage::FileOffer {
+                                    transfer_id,
+                                    name: name.clone(),
+                                    size,
+                                    offset: 0,
+                                    sha256,
+                                }).await {
+                                    Ok(()) => {
+                                        if let Some(TransferState::PreparingUpload { cancel, .. }) = transfer.take() {
+                                            transfer = Some(TransferState::AwaitAccept { id: transfer_id, name, path, size, cancel });
+                                        }
+                                    }
+                                    Err(e) => {
+                                        if let Some(t) = transfer.take() { t.abort(); }
+                                        show_transfer_error(&shared, transfer_id, &name, e.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        Some(InternalMsg::PrepFailed { transfer_id, error }) => {
+                            if transfer.as_ref().map(|t| t.id()) == Some(transfer_id) {
+                                let name = match transfer.take() {
+                                    Some(TransferState::PreparingUpload { name, .. }) => name,
+                                    other => { transfer = other; String::new() }
+                                };
+                                show_transfer_error(&shared, transfer_id, &name, error);
+                            }
+                        }
+                        Some(InternalMsg::UploadResult { transfer_id, result }) => {
+                            if let Some(TransferState::Uploading { name, .. }) = transfer.as_ref() {
+                                if transfer.as_ref().map(|t| t.id()) == Some(transfer_id) {
+                                    let name = name.clone();
+                                    if let Some(t) = transfer.take() { t.abort(); }
+                                    match result {
+                                        Ok(()) => {
+                                            shared.send(UiMsg::ClearProgress);
+                                            shared.send(UiMsg::ToastKey {
+                                                key: "file_sent".into(),
+                                                detail: name,
+                                                error: false,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let _ = session.cancel_file_transfer(transfer_id).await;
+                                            show_transfer_error(&shared, transfer_id, &name, e);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some(InternalMsg::DownloadResult { transfer_id, result })
+                            if transfer.as_ref().map(|t| t.id()) == Some(transfer_id) =>
+                        {
+                            let name = match transfer.take() {
+                                Some(TransferState::Downloading { name, .. }) => name,
+                                Some(TransferState::DownloadRequested { name, .. }) => name,
+                                other => { transfer = other; String::new() }
+                            };
+                            match result {
+                                Ok(path) => {
+                                    shared.send(UiMsg::ClearProgress);
+                                    shared.send(UiMsg::ToastKey {
+                                        key: "downloaded_notice".into(),
+                                        detail: path.display().to_string(),
+                                        error: false,
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = session.cancel_file_transfer(transfer_id).await;
+                                    show_transfer_error(&shared, transfer_id, &name, e);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ = slow_tick.tick() => {
+                    let now = Instant::now();
+                    if let Some((_, deadline)) = pending_list {
+                        if now >= deadline {
+                            pending_list = None;
+                            shared.send(UiMsg::ToastKey { key: "file_failed".into(), detail: "file listing timed out".into(), error: true });
+                        }
+                    }
+                    if let Some(deadline) = pending_clip {
+                        if now >= deadline {
+                            pending_clip = None;
+                            shared.send(UiMsg::Toast { text: "clipboard request timed out".into(), error: true });
+                        }
+                    }
+                    if let Some(TransferState::DownloadRequested { id, name, cancel, deadline, .. }) = &transfer {
+                        if cancel.load(Ordering::Relaxed) && now >= *deadline {
+                            let id = *id;
+                            let name = name.clone();
+                            if let Some(t) = transfer.take() { t.abort(); }
+                            let _ = session.cancel_file_transfer(id).await;
+                            show_transfer_error(&shared, id, &name, "cancelled".into());
+                        }
+                    }
+                }
                 ev = session.next_event() => {
                     match ev {
                         Ok(Some(ClientEvent::Frame(frame))) => {
@@ -893,7 +1108,18 @@ pub async fn controller_task(
                             }
                             if let Some(rec) = recording.as_mut() {
                                 if let Some(jpeg) = &frame.encoded {
-                                    let _ = rec.write_jpeg(jpeg);
+                                    if let Err(e) = rec.write_jpeg(jpeg) {
+                                        let failed = recording.take();
+                                        session.keep_encoded = false;
+                                        let mut detail = e.to_string();
+                                        if let Some(rec) = failed {
+                                            if let Err(fe) = rec.finish() {
+                                                detail = format!("{detail}; finishing failed: {fe}");
+                                            }
+                                        }
+                                        shared.send(UiMsg::Recording { active: false, path: String::new() });
+                                        shared.send(UiMsg::ToastKey { key: "recording_error".into(), detail, error: true });
+                                    }
                                 }
                             }
                             frames += 1;
@@ -926,6 +1152,7 @@ pub async fn controller_task(
                                     }
                                 }
                                 ControlMessage::ClipboardData { text } => {
+                                    pending_clip = None;
                                     match text {
                                         Some(t) => {
                                             if let Some(c) = local_clip.as_mut() {
@@ -940,24 +1167,169 @@ pub async fn controller_task(
                                     shared.send(UiMsg::Chat { who: peer_name.clone(), text, mine: false });
                                 }
                                 ControlMessage::SessionStarted { session_id, codec, monitor, width, height } => {
-                                    let monitors: Vec<MonitorRowData> = session.server_hello_monitors.iter().map(|m| MonitorRowData { id: m.id, label: monitor_label(m) }).collect();
+                                    if let Some(existing) = server_monitors.iter_mut().find(|m| m.id == monitor.id) {
+                                        *existing = monitor.clone();
+                                    } else {
+                                        server_monitors.push(monitor.clone());
+                                    }
+                                    session.monitor = monitor.clone();
                                     shared.send(UiMsg::ViewerInfo {
                                         peer_name: peer_name.clone(),
                                         peer_id: peer_id.clone(),
                                         perms: session.permissions.names().join(","),
                                         codec: format!("{codec:?}").to_uppercase(),
                                         session_id,
-                                        monitors,
+                                        monitors: server_monitors.iter().map(|m| MonitorRowData { id: m.id, label: monitor_label(m) }).collect(),
                                         monitor_id: monitor.id,
                                         monitor_name: monitor_label(&monitor),
                                     });
+                                    last_dims = (width, height);
                                     shared.send(UiMsg::Resolution { width, height });
                                 }
-                                ControlMessage::SessionEnded { .. } => {
-                                    end = SessionEnd::RemoteEnded;
-                                    break;
+                                ControlMessage::FileAccept { transfer_id, offset } => {
+                                    if transfer.as_ref().map(|t| t.id()) == Some(transfer_id) {
+                                        let cancelled = transfer.as_ref().map(|t| t.cancel_flag().load(Ordering::Relaxed)).unwrap_or(false);
+                                        if offset != 0 {
+                                            if let Some(t) = transfer.take() { t.abort(); }
+                                            let _ = session.cancel_file_transfer(transfer_id).await;
+                                            show_transfer_error(&shared, transfer_id, "file", "resume_not_supported".into());
+                                        } else if cancelled {
+                                            let _ = session.cancel_file_transfer(transfer_id).await;
+                                        } else if let Some(TransferState::AwaitAccept { id, name, path, size, cancel }) = transfer.take() {
+                                            let conn2 = session.connection.clone();
+                                            let itx2 = itx.clone();
+                                            let shared2 = shared.clone();
+                                            let cancel2 = cancel.clone();
+                                            let label = name.clone();
+                                            let task = tokio::spawn(async move {
+                                                let mut last_at = Instant::now() - Duration::from_secs(1);
+                                                let mut last_pct = -1i32;
+                                                let result = client::upload_file_stream(
+                                                    conn2,
+                                                    path,
+                                                    id,
+                                                    size,
+                                                    cancel2,
+                                                    move |w, t| {
+                                                        let pct = (w.min(t) * 100).checked_div(t).map(|v| v as i32).unwrap_or(100);
+                                                        if pct != last_pct || last_at.elapsed() > Duration::from_millis(150) {
+                                                            last_pct = pct;
+                                                            last_at = Instant::now();
+                                                            shared2.send(UiMsg::Progress {
+                                                                text: format!("{label}: {pct}%"),
+                                                                frac: (pct as f32 / 100.0).clamp(0.0, 1.0),
+                                                            });
+                                                        }
+                                                    },
+                                                ).await.map_err(|e| e.to_string());
+                                                let _ = itx2.send(InternalMsg::UploadResult { transfer_id: id, result });
+                                            });
+                                            transfer = Some(TransferState::Uploading { id, name, cancel, task });
+                                        }
+                                    }
+                                }
+                                ControlMessage::FileReject { transfer_id, reason } => {
+                                    if pending_list.map(|(id, _)| id) == Some(transfer_id) {
+                                        pending_list = None;
+                                        shared.send(UiMsg::ToastKey { key: "file_failed".into(), detail: reason, error: true });
+                                    } else if transfer.as_ref().map(|t| t.id()) == Some(transfer_id) {
+                                        let name = match transfer.take() {
+                                            Some(TransferState::PreparingUpload { name, .. })
+                                            | Some(TransferState::AwaitAccept { name, .. })
+                                            | Some(TransferState::Uploading { name, .. })
+                                            | Some(TransferState::DownloadRequested { name, .. })
+                                            | Some(TransferState::Downloading { name, .. }) => name,
+                                            None => String::new(),
+                                        };
+                                        show_transfer_error(&shared, transfer_id, &name, reason);
+                                    }
+                                }
+                                ControlMessage::FileDone { transfer_id, ok, reason } => {
+                                    // Tasks report their own completion; FileDone here handles
+                                    // cancelled/before-stream cases and stale completions.
+                                    if transfer.as_ref().map(|t| t.id()) == Some(transfer_id) {
+                                        let name = match transfer.take() {
+                                            Some(TransferState::PreparingUpload { name, .. })
+                                            | Some(TransferState::AwaitAccept { name, .. })
+                                            | Some(TransferState::Uploading { name, .. })
+                                            | Some(TransferState::DownloadRequested { name, .. })
+                                            | Some(TransferState::Downloading { name, .. }) => name,
+                                            None => String::new(),
+                                        };
+                                        if ok {
+                                            shared.send(UiMsg::ClearProgress);
+                                            shared.send(UiMsg::ToastKey { key: "file_sent".into(), detail: name, error: false });
+                                        } else {
+                                            show_transfer_error(&shared, transfer_id, &name, reason.unwrap_or_else(|| "transfer failed".into()));
+                                        }
+                                    }
+                                }
+                                ControlMessage::FileGetOffer { transfer_id, name, size, sha256 } => {
+                                    let matching = match &transfer {
+                                        Some(TransferState::DownloadRequested { id, .. }) => *id == transfer_id,
+                                        _ => false,
+                                    };
+                                    if matching {
+                                        let cancelled = transfer.as_ref().map(|t| t.cancel_flag().load(Ordering::Relaxed)).unwrap_or(false);
+                                        if cancelled {
+                                            if let Some(TransferState::DownloadRequested { deadline, .. }) = transfer.as_mut() {
+                                                *deadline = Instant::now() + Duration::from_secs(10);
+                                            }
+                                            let _ = session.cancel_file_transfer(transfer_id).await;
+                                        } else if let Some(TransferState::DownloadRequested { dir, cancel, .. }) = transfer.take() {
+                                            match std::fs::create_dir_all(&dir) {
+                                                Ok(()) => {
+                                                    let conn2 = session.connection.clone();
+                                                    let itx2 = itx.clone();
+                                                    let shared2 = shared.clone();
+                                                    let cancel2 = cancel.clone();
+                                                    let label = name.clone();
+                                                    let label_task = label.clone();
+                                                    let task = tokio::spawn(async move {
+                                                        let mut last_at = Instant::now() - Duration::from_secs(1);
+                                                        let mut last_pct = -1i32;
+                                                        let result = client::download_file_stream(
+                                                            conn2,
+                                                            dir,
+                                                            transfer_id,
+                                                            name,
+                                                            size,
+                                                            sha256,
+                                                            cancel2,
+                                                            move |w, t| {
+                                                                let pct = (w.min(t) * 100).checked_div(t).map(|v| v as i32).unwrap_or(100);
+                                                                if pct != last_pct || last_at.elapsed() > Duration::from_millis(150) {
+                                                                    last_pct = pct;
+                                                                    last_at = Instant::now();
+                                                                    shared2.send(UiMsg::Progress {
+                                                                        text: format!("{label_task}: {pct}%"),
+                                                                        frac: (pct as f32 / 100.0).clamp(0.0, 1.0),
+                                                                    });
+                                                                }
+                                                            },
+                                                        ).await.map_err(|e| e.to_string());
+                                                        let _ = itx2.send(InternalMsg::DownloadResult { transfer_id, result });
+                                                    });
+                                                    transfer = Some(TransferState::Downloading { id: transfer_id, name: label, cancel, task });
+                                                }
+                                                Err(e) => {
+                                                    let _ = session.cancel_file_transfer(transfer_id).await;
+                                                    show_transfer_error(&shared, transfer_id, "file", e.to_string());
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                ControlMessage::FileList { transfer_id, entries } => {
+                                    if pending_list.map(|(id, _)| id) == Some(transfer_id) {
+                                        pending_list = None;
+                                        shared.send(UiMsg::RemoteFiles(entries));
+                                    }
                                 }
                                 ControlMessage::Error { code, message } => {
+                                    if pending_clip.is_some() && (code.starts_with("clipboard") || code == "permission_denied") {
+                                        pending_clip = None;
+                                    }
                                     let key = format!("err_{code}");
                                     let known = lrd_core::i18n::tr(lrd_core::i18n::Lang::En, &key);
                                     if known != key {
@@ -965,6 +1337,10 @@ pub async fn controller_task(
                                     } else {
                                         shared.send(UiMsg::Toast { text: format!("{code}: {message}"), error: true });
                                     }
+                                }
+                                ControlMessage::SessionEnded { .. } => {
+                                    end = SessionEnd::RemoteEnded;
+                                    break;
                                 }
                                 _ => {}
                             }
@@ -991,6 +1367,17 @@ pub async fn controller_task(
                                 break;
                             }
                         }
+                        SessionCmd::ReleaseKeys => {
+                            match session.send_release_input().await {
+                                Ok(()) => shared.send(UiMsg::ToastKey { key: "keys_released".into(), detail: String::new(), error: false }),
+                                Err(e) => shared.send(UiMsg::Toast { text: e.to_string(), error: true }),
+                            }
+                        }
+                        SessionCmd::SetResolution { width, height } => {
+                            if let Err(e) = session.send_set_resolution(width, height).await {
+                                shared.send(UiMsg::Toast { text: e.to_string(), error: true });
+                            }
+                        }
                         SessionCmd::SetQuality(q) => {
                             let _ = session.set_quality(q).await;
                         }
@@ -1004,16 +1391,11 @@ pub async fn controller_task(
                             }
                         }
                         SessionCmd::ClipboardGet => {
-                            match session.get_clipboard().await {
-                                Ok(Some(text)) => {
-                                    if let Some(c) = local_clip.as_mut() {
-                                        if c.set_text(&text).is_ok() {
-                                            shared.send(UiMsg::ToastKey { key: "clipboard_received".into(), detail: String::new(), error: false });
-                                        }
-                                    }
+                            if pending_clip.is_none() {
+                                match session.send(&ControlMessage::ClipboardGet).await {
+                                    Ok(()) => pending_clip = Some(Instant::now() + Duration::from_secs(5)),
+                                    Err(e) => shared.send(UiMsg::Toast { text: e.to_string(), error: true }),
                                 }
-                                Ok(None) => shared.send(UiMsg::ToastKey { key: "clipboard_empty".into(), detail: String::new(), error: false }),
-                                Err(e) => shared.send(UiMsg::Toast { text: e.to_string(), error: true }),
                             }
                         }
                         SessionCmd::ClipboardSet => {
@@ -1029,42 +1411,84 @@ pub async fn controller_task(
                             }
                         }
                         SessionCmd::ListFiles => {
-                            match client::list_remote_files(&mut session).await {
-                                Ok(entries) => shared.send(UiMsg::RemoteFiles(entries)),
-                                Err(e) => shared.send(UiMsg::Toast { text: e.to_string(), error: true }),
+                            if pending_list.is_none() {
+                                let transfer_id = lrd_proto::now_us();
+                                match session.send(&ControlMessage::FileListRequest { transfer_id }).await {
+                                    Ok(()) => pending_list = Some((transfer_id, Instant::now() + Duration::from_secs(10))),
+                                    Err(e) => shared.send(UiMsg::Toast { text: e.to_string(), error: true }),
+                                }
                             }
                         }
                         SessionCmd::Download { name, dir } => {
-                            let dir = PathBuf::from(dir);
-                            if let Err(e) = std::fs::create_dir_all(&dir) {
-                                shared.send(UiMsg::Toast { text: e.to_string(), error: true });
+                            if transfer.is_some() {
+                                shared.send(UiMsg::ToastKey { key: "transfer_busy".into(), detail: String::new(), error: true });
                             } else {
-                                let mut last_at = Instant::now() - Duration::from_secs(1);
-                                let mut last_pct = -1i32;
-                                let name2 = name.clone();
-                                let mut progress = |w: u64, t: u64| {
-                                    let pct = (w.min(t) * 100).checked_div(t).map(|v| v as i32).unwrap_or(100);
-                                    if pct != last_pct || last_at.elapsed() > Duration::from_millis(150) {
-                                        last_pct = pct;
-                                        last_at = Instant::now();
-                                        shared.send(UiMsg::Progress {
-                                            text: format!("{name2}: {pct}%"),
-                                            frac: (pct as f32 / 100.0).clamp(0.0, 1.0),
+                                let transfer_id = lrd_proto::now_us();
+                                match session.send(&ControlMessage::FileGet { transfer_id, name: name.clone() }).await {
+                                    Ok(()) => {
+                                        transfer = Some(TransferState::DownloadRequested {
+                                            id: transfer_id,
+                                            name,
+                                            dir: PathBuf::from(dir),
+                                            cancel: Arc::new(AtomicBool::new(false)),
+                                            deadline: Instant::now() + Duration::from_secs(15),
                                         });
                                     }
-                                };
-                                let res = client::download_file(&mut session, &name, &dir, &mut progress).await;
-                                shared.send(UiMsg::ClearProgress);
-                                match res {
-                                    Ok(path) => shared.send(UiMsg::ToastKey { key: "downloaded_notice".into(), detail: path.display().to_string(), error: false }),
                                     Err(e) => shared.send(UiMsg::Toast { text: e.to_string(), error: true }),
                                 }
                             }
                         }
                         SessionCmd::SendFile(path) => {
-                            match client::send_file(&mut session, std::path::Path::new(&path)).await {
-                                Ok(dest) => shared.send(UiMsg::ToastKey { key: "file_sent".into(), detail: dest, error: false }),
-                                Err(e) => shared.send(UiMsg::ToastKey { key: "file_failed".into(), detail: e.to_string(), error: true }),
+                            if transfer.is_some() {
+                                shared.send(UiMsg::ToastKey { key: "transfer_busy".into(), detail: String::new(), error: true });
+                            } else {
+                                let transfer_id = lrd_proto::now_us();
+                                let cancel = Arc::new(AtomicBool::new(false));
+                                let name = Path::new(&path)
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("file")
+                                    .to_string();
+                                transfer = Some(TransferState::PreparingUpload { id: transfer_id, name: name.clone(), cancel });
+                                let itx2 = itx.clone();
+                                let path2 = PathBuf::from(&path);
+                                let prep = tokio::task::spawn_blocking(move || -> Result<(String, u64, String), String> {
+                                    let name = path2
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .ok_or_else(|| "invalid local file name".to_string())?
+                                        .to_string();
+                                    let (size, sha) = lrd_core::files::sha256_file(&path2).map_err(|e| e.to_string())?;
+                                    Ok((name, size, sha))
+                                });
+                                tokio::spawn(async move {
+                                    match prep.await {
+                                        Ok(Ok((name, size, sha256))) => {
+                                            let _ = itx2.send(InternalMsg::UploadPrepared { transfer_id, path: PathBuf::from(&path), name, size, sha256 });
+                                        }
+                                        Ok(Err(error)) => { let _ = itx2.send(InternalMsg::PrepFailed { transfer_id, error }); }
+                                        Err(e) => { let _ = itx2.send(InternalMsg::PrepFailed { transfer_id, error: e.to_string() }); }
+                                    }
+                                });
+                            }
+                        }
+                        SessionCmd::CancelTransfer => {
+                            if let Some(t) = transfer.as_ref() {
+                                let id = t.id();
+                                t.cancel_flag().store(true, Ordering::SeqCst);
+                                let _ = session.cancel_file_transfer(id).await;
+                                let not_offered = matches!(t, TransferState::PreparingUpload { .. });
+                                if not_offered {
+                                    // Not offered yet: clearing is immediate.
+                                    if let Some(t) = transfer.take() { t.abort(); }
+                                    shared.send(UiMsg::ClearProgress);
+                                    shared.send(UiMsg::ToastKey { key: "transfer_cancelled".into(), detail: String::new(), error: false });
+                                } else {
+                                    if let Some(TransferState::DownloadRequested { deadline, .. }) = transfer.as_mut() {
+                                        *deadline = Instant::now() + Duration::from_secs(10);
+                                    }
+                                    shared.send(UiMsg::Progress { text: "cancelling…".into(), frac: 0.0 });
+                                }
                             }
                         }
                         SessionCmd::SelectMonitor(id) => {
@@ -1107,6 +1531,12 @@ pub async fn controller_task(
             }
         }
 
+        // Abort any in-flight transfer and release its resources; the QUIC
+        // connection is closing and the host cleans up on disconnect.
+        if let Some(t) = transfer.take() {
+            t.abort();
+        }
+        shared.send(UiMsg::ClearProgress);
         if let Some(rec) = recording.take() {
             session.keep_encoded = false;
             match rec.finish() {
@@ -1159,6 +1589,22 @@ pub async fn controller_task(
                     can_reconnect: true,
                 });
                 return;
+            }
+        }
+    }
+}
+
+async fn wait_or_disconnect(
+    cmd_rx: &mut tmpsc::UnboundedReceiver<SessionCmd>,
+    delay: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + delay;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => return true,
+            c = cmd_rx.recv() => match c {
+                Some(SessionCmd::Disconnect) | None => return false,
+                Some(_) => {}
             }
         }
     }

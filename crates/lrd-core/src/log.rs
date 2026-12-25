@@ -136,6 +136,74 @@ impl AuditLog {
             .filter_map(|l| serde_json::from_str::<SecurityEvent>(l).ok())
             .collect()
     }
+
+    /// Delete all recorded security events (log management: clear).
+    pub fn clear_security(&self) -> std::io::Result<()> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(parent) = self.security_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&self.security_path, "")?;
+        Ok(())
+    }
+
+    /// Rotate the security log immediately (next event starts a fresh file).
+    pub fn rotate_security(&self) -> std::io::Result<()> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        if self.security_path.exists() {
+            std::fs::rename(
+                &self.security_path,
+                self.security_path.with_extension("log.1"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Export both logs (JSON Lines) into one text block with a header. No
+    /// secrets are present in these logs by construction.
+    pub fn export_text(&self) -> String {
+        let mut out = String::new();
+        out.push_str("# LRD security events\n");
+        for ev in self.read_security() {
+            if let Ok(line) = serde_json::to_string(&ev) {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        out.push_str("# LRD connection history\n");
+        for h in self.read_history() {
+            if let Ok(line) = serde_json::to_string(&h) {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// Secrets-safe filter: return events matching a case-insensitive query
+    /// across event, name, address and detail.
+    pub fn search_security(&self, query: &str) -> Vec<SecurityEvent> {
+        let q = query.to_lowercase();
+        self.read_security()
+            .into_iter()
+            .filter(|e| {
+                q.is_empty()
+                    || e.event.to_lowercase().contains(&q)
+                    || e.name
+                        .as_deref()
+                        .map(|s| s.to_lowercase().contains(&q))
+                        .unwrap_or(false)
+                    || e.addr
+                        .as_deref()
+                        .map(|s| s.to_lowercase().contains(&q))
+                        .unwrap_or(false)
+                    || e.detail
+                        .as_deref()
+                        .map(|s| s.to_lowercase().contains(&q))
+                        .unwrap_or(false)
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]

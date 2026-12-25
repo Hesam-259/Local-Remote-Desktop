@@ -98,6 +98,10 @@ JSON lines (max 256 KiB): `Hello`, `ServerHello`, `AuthResult`, `SessionStarted`
 
 ## Reconnection and failure handling
 
+0.3.0: protocol version 2. File streams start with a 16-byte `LRDFILE2` preamble
+that carries the transfer id; one transfer is active per session. 0.2.0 peers are
+not compatible with 0.3.0.
+
 0.2.0: the GUI controller retries unexpected disconnects with bounded
 exponential backoff (up to 5 attempts: 1, 2, 4, 8, 16 s) and shows the status.
 Deliberate disconnect and authentication failures are never retried

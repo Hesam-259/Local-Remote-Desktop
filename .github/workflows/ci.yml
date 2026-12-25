@@ -15,11 +15,11 @@ jobs:
     name: Linux format, lint, build and tests
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - name: System libraries (X11/Qt-free Slint build + headless display)
         run: |
           sudo apt-get update
@@ -39,9 +39,9 @@ jobs:
     name: Linux release packages (DEB, AppImage, RPM)
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - name: Packaging tools
         run: |
           sudo apt-get update
@@ -68,8 +68,18 @@ jobs:
             echo "linuxdeploy helper leaked into packaging/out" >&2
             exit 1
           fi
-      - name: Upload Linux packages and binaries
-        uses: actions/upload-artifact@v4
+      - name: Release metadata (checksums, SBOM, license notices)
+        run: |
+          python3 tools/make_release_metadata.py --out packaging/out \
+            packaging/out/lrd_*.deb packaging/out/LRD-*-x86_64.AppImage \
+            packaging/out/lrd-*.rpm \
+            target/release/lrd-desktop target/release/lrd target/release/lrdd
+          test -s packaging/out/SHA256SUMS
+          test -s packaging/out/lrd-*-sbom.cdx.json
+          test -s packaging/out/licenses/LICENSE
+          (cd packaging/out && sha256sum -c SHA256SUMS)
+      - name: Upload Linux packages, binaries and release metadata
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lrd-linux-x64
           if-no-files-found: error
@@ -80,16 +90,19 @@ jobs:
             packaging/out/lrd_*.deb
             packaging/out/LRD-*-x86_64.AppImage
             packaging/out/lrd-*.rpm
+            packaging/out/SHA256SUMS
+            packaging/out/lrd-*-sbom.cdx.json
+            packaging/out/licenses/
 
   windows-checks:
     name: Windows format, lint, build and tests
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy (deny warnings, all targets and features)
@@ -103,9 +116,9 @@ jobs:
     name: Windows release packages (portable ZIP, Inno Setup installer)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - name: Release build
         run: cargo build --release --workspace
       - name: Portable ZIP
@@ -124,25 +137,52 @@ jobs:
           if (-not $zip) { throw "portable ZIP was not produced" }
           if (-not $exe) { throw "Inno Setup installer was not produced" }
           Get-ChildItem packaging/out | Format-Table Name, Length
+      - name: Release metadata (checksums, SBOM, license notices)
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem "packaging/out/LRD-*-windows-x64-portable.zip", "packaging/out/LRD-Setup-*.exe" | ForEach-Object { $_.FullName })
+          python tools/make_release_metadata.py --out packaging/out @files
+          $sums = @(Get-Content packaging/out/SHA256SUMS)
+          foreach ($line in $sums) {
+            if (-not $line.Trim()) { continue }
+            $hash = ($line -split "\s+")[0]
+            $name = ($line -split "\s+", 2)[1].Trim()
+            $path = Join-Path "packaging/out" $name
+            if (-not (Test-Path $path)) { throw "missing file in SHA256SUMS: $name" }
+            if ((Get-FileHash $path -Algorithm SHA256).Hash.ToLower() -ne $hash.ToLower()) {
+              throw "checksum mismatch for $name"
+            }
+          }
+          Get-ChildItem packaging/out | Format-Table Name, Length
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lrd-windows-x64
           if-no-files-found: error
           path: |
             packaging/out/LRD-*-windows-x64-portable.zip
             packaging/out/LRD-Setup-*.exe
+            packaging/out/SHA256SUMS
+            packaging/out/lrd-*-sbom.cdx.json
+            packaging/out/licenses/
 
   dependency-audit:
     name: Dependency security audit (cargo audit)
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
       - name: Audit locked dependencies
         run: cargo audit
+      - name: Save audit report
+        run: cargo audit --json > packaging/out-cargo-audit.json || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cargo-audit-report
+          if-no-files-found: warn
+          path: packaging/out-cargo-audit.json
 
 # Notes:
 # - github windows-latest is a server runner; it compiles and tests the
@@ -152,5 +192,7 @@ jobs:
 # - Linux GUI tests run under Xvfb (virtual X11). Wayland capture/input goes
 #   through the XDG portal and is not implemented or exercised on CI.
 # - Installers and packages are unsigned (no code-signing certificate).
+# - Release jobs generate SHA-256 checksums, a Cargo.lock-based SBOM and bundle
+#   the license notices with the artifacts.
 # - Warnings from cargo audit (for example unmaintained transitive crates)
 #   are shown in the job log; vulnerabilities fail the job.

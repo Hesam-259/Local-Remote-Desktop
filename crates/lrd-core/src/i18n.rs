@@ -416,6 +416,18 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("err_clipboard_unavailable", "The clipboard is not available on the remote computer.", "کلیپ‌بورد در رایانه راه دور در دسترس نیست."),
     ("err_file_transfer", "The file could not be transferred.", "انتقال فایل ممکن نشد."),
     ("discovered_toast", "Searching for devices on the local network…", "در حال جستجوی دستگاه‌ها در شبکه محلی…"),
+    ("privacy_mode", "Privacy mode", "حالت حریم خصوصی"),
+    ("privacy_mode_desc", "Remote sessions receive a black frame instead of your screen. The physical monitor is NOT turned off and the local user always sees active sessions.", "نشست‌های راه دور به جای صفحه شما تصویر سیاه دریافت می‌کنند. نمایشگر فیزیکی خاموش نمی‌شود و کاربر محلی همیشه نشست‌های فعال را می‌بیند."),
+    ("privacy_banner", "Privacy mode is on: remote viewers receive a black screen. Your physical monitor is not affected.", "حالت حریم خصوصی روشن است: بینندگان راه دور صفحه سیاه می‌بینند. نمایشگر فیزیکی شما تغییری نمی‌کند."),
+    ("cancel_transfer", "Cancel transfer", "لغو انتقال"),
+    ("release_keys", "Release keys", "آزادسازی کلیدها"),
+    ("keys_released", "All remote keys and buttons released", "همه کلیدها و دکمه‌های راه دور آزاد شدند"),
+    ("transfer_busy", "Another file transfer is already in progress", "انتقال فایل دیگری در حال انجام است"),
+    ("transfer_cancelled", "Transfer cancelled", "انتقال لغو شد"),
+    ("recording_error", "Recording stopped because writing failed", "ضبط به دلیل خطای نوشتن متوقف شد"),
+    ("apply_resolution", "Change remote resolution", "تغییر تفکیک‌پذیری راه دور"),
+    ("width_label", "Width", "عرض"),
+    ("height_label", "Height", "ارتفاع"),
 ];
 
 pub fn tr(lang: Lang, key: &str) -> &'static str {

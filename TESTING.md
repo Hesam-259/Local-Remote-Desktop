@@ -23,27 +23,30 @@ an expected number.
 |---|---|
 | `cargo fmt --all -- --check` | pass (exit 0) |
 | `cargo clippy --offline --workspace --all-targets --all-features -- -D warnings` | pass (exit 0, no warnings) |
-| `DISPLAY=:99 cargo test --offline --workspace --all-features` | **80 passed, 0 failed, 0 ignored** across 12 test targets + 6 doc-test targets (0 doc tests) |
+| `DISPLAY=:99 cargo test --offline --workspace --all-features` | **113 passed, 0 failed, 0 ignored** across 13 test targets + 6 doc-test targets (0 doc tests) |
 | `cargo build --release --workspace` | pass (exit 0) |
 | `cargo audit` (cargo-audit 0.23.0, RustSec database loaded 2026-12-25) | **0 vulnerabilities**, 8 warnings (see below) |
 | `LRD_SKIP_BUILD=1 ./packaging/linux/build-deb.sh` | pass; `.deb` inspected with `dpkg-deb -I/-c`, extracted, `lrd-desktop --version` and `--scenario smoke` (`SMOKE_OK`) run from the extracted tree |
 | `APPIMAGE_EXTRACT_AND_RUN=1 LRD_SKIP_BUILD=1 ./packaging/linux/build-appimage.sh` | pass; produced `packaging/out/LRD-0.2.0-x86_64.AppImage` (15 MB); `--version` and `--no-tray --scenario smoke` (`SMOKE_OK`) passed under Xephyr with extract-and-run (not FUSE-mounted) |
 | `LRD_SKIP_BUILD=1 ./packaging/linux/build-rpm.sh` | not run locally (`rpmbuild` absent); built by CI `linux-packages` |
+| `cargo check --offline --target x86_64-pc-windows-msvc --workspace --all-targets --all-features` (with a local ring build stub) | pass (exit 0) — compiles the Windows code on this Linux machine, but does not run it |
+| `python3 tools/make_release_metadata.py --out packaging/out ...` | pass; generated `SHA256SUMS`, `lrd-0.3.0-sbom.cdx.json` and `licenses/`, verified with `sha256sum -c` |
 | `cargo test --workspace --all-features` on GitHub Actions `windows-latest` | run on CI; see the GitHub Actions run for the current result |
 | `cargo test --workspace --all-features` under `xvfb-run` on GitHub Actions `ubuntu-22.04` | run on CI; see the GitHub Actions run for the current result |
 
-### Test count by target (80 total)
+### Test count by target (113 total)
 
 | Crate / suite | Tests | Type | Result |
 |---|---|---|---|
 | `lrd-proto` unit | 9 | permissions, JSON control messages, input events, fragmentation/reassembly (out-of-order, outdated frames), oversized header/payload rejection, deterministic malformed-input corpus, address parsing | pass |
 | `lrd-crypto` unit | 4 | identity determinism/signatures, certificate binding and malformed certificate rejection, Argon2id hash/verify, pairing code | pass |
 | `lrd-codec` unit | 5 | MJPEG round trip (real JPEG markers + error bound), garbage input, negotiation, box downscale, frame differ | pass |
-| `lrd-net` unit | 3 | discovery packet sign/verify, tamper rejection, registry expiry | pass |
-| `lrd-platform` unit | 1 | synthetic backend helper | pass |
+| `lrd-net` unit | 5 | discovery packet sign/verify, tamper rejection, registry expiry, bounded control-line buffer | pass |
+| `lrd-platform` unit | 10 | synthetic backend helper, pixel-format conversion, X11 BGRX/RGBX/16-bit/endianness/padding, clipboard UTF-16 parsing bounds | pass |
 | `lrd-platform` X11 integration (`tests/x11.rs`) | 2 | real X11 code paths against Xephyr: XShm/GetImage capture, XTest input, RandR monitors, clipboard; skipped when `DISPLAY` is unset | pass with Xephyr |
-| `lrd-core` unit | 25 | config save/load/corrupt backup/permissions, trust/block/revoke, TOFU, auth decisions (approval, password, pairing, unattended, rate limit), file name sanitization/destination/checksum/partial-file cleanup, history/log, i18n completeness, secrets file permissions, text mapping, reconnect policy | pass |
+| `lrd-core` unit | 40 | config save/load/corrupt backup/permissions, trust/block/revoke, TOFU, auth decisions (approval, password, pairing, unattended, rate limit, bounded limiter, plan/commit auth), file name sanitization/destination/checksum/partial-file cleanup/create_new, history/log rotation/clear/export/search, i18n completeness, secrets file permissions, text mapping, reconnect policy, protocol v2 helpers | pass |
 | `lrd-core` integration (`crates/lrd-core/tests/integration.rs`) | 17 | **loopback QUIC/TLS 1.3** host + controller with synthetic capture; see list below | pass |
+| `lrd-core` hardening (`crates/lrd-core/tests/hardening.rs`) | 7 | injected-platform loopback tests: monitor selection and input coordinate mapping, display-permission enforcement, input error dedupe/release/text fallback/held-key release on disconnect, privacy black frames and live toggle, resolution success/validation/unsupported, file transfer resume rejection/concurrency/cancel/preamble mismatch/checksum failure/slot recovery/upload+download, parallel approval and policy change during approval | pass |
 | `lrd` integration (`crates/lrd/tests/cli.rs`) | 3 | binary-level: `lrd status` identity persistence, password set/status/clear (hash only), trust add/list/block/unblock/remove | pass |
 | `lrd-gui` unit | 9 | key/modifier mapping, Ctrl shortcuts, permissions roundtrip/labels, error mapping, size/timestamp formatting, synthetic spec parsing, target resolution, frame slot | pass |
 | `lrd-gui` integration (`tests/gui_scenarios.rs`) | 2 | `--version`/`--help` without a display; real `--no-tray --scenario smoke` window under X11 (skipped with a message when no `DISPLAY`/`WAYLAND_DISPLAY`) | pass under Xephyr |

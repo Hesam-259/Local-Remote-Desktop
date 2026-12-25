@@ -2,17 +2,20 @@
 
 use lrd_codec::{decode, CodecError};
 use lrd_crypto::Identity;
-use lrd_net::transport::send_msg;
+use lrd_net::transport::{send_msg, LineBuffer};
 use lrd_net::{Endpoint, SessionChannel};
 use lrd_proto::{
     AuthRequest, Codec, ControlMessage, InputEvent, PeerInfo, Permissions, QualityUpdate, RawFrame,
     Reassembler, RemoteFileEntry, SessionRequest, VideoChunkHeader, ALPN, DEFAULT_PORT,
-    MAX_CONTROL_LINE, PROTOCOL_VERSION,
+    FILE_PREAMBLE_LEN, MAX_CHAT_BYTES, MAX_RESOLUTION, MIN_RESOLUTION, PROTOCOL_VERSION,
 };
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
+use tokio::io::AsyncReadExt;
 
 #[derive(Debug, Error)]
 pub enum ClientError {
@@ -76,7 +79,7 @@ pub struct ClientSession {
     pub connection: quinn::Connection,
     pub send: quinn::SendStream,
     recv: quinn::RecvStream,
-    read_buf: Vec<u8>,
+    read_buf: LineBuffer,
     pub server: PeerInfo,
     pub server_hello_monitors: Vec<lrd_proto::MonitorInfo>,
     pub session_id: String,
@@ -123,15 +126,14 @@ impl ClientSession {
     /// clean close.
     pub async fn next_event(&mut self) -> Result<Option<ClientEvent>, ClientError> {
         loop {
-            if let Some(pos) = self.read_buf.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = self.read_buf.drain(..=pos).collect();
-                let line = &line[..line.len() - 1];
-                if line.is_empty() {
-                    continue;
+            match self.read_buf.next_line() {
+                Ok(Some(line)) => {
+                    let msg = ControlMessage::decode(&line)
+                        .map_err(|e| ClientError::Protocol(format!("decode: {e}")))?;
+                    return Ok(Some(ClientEvent::Message(msg)));
                 }
-                let msg = ControlMessage::decode(line)
-                    .map_err(|e| ClientError::Protocol(format!("decode: {e}")))?;
-                return Ok(Some(ClientEvent::Message(msg)));
+                Ok(None) => {}
+                Err(e) => return Err(ClientError::Protocol(e.into())),
             }
             let mut buf = [0u8; 65536];
             tokio::select! {
@@ -180,15 +182,10 @@ impl ClientSession {
                 r = self.recv.read(&mut buf) => {
                     match r {
                         Ok(Some(n)) => {
-                            self.read_buf.extend_from_slice(&buf[..n]);
-                            if self.read_buf.len() > MAX_CONTROL_LINE {
-                                return Err(ClientError::Protocol(
-                                    "control message too large".into(),
-                                ));
-                            }
+                            self.read_buf.push(&buf[..n]);
                         }
                         Ok(None) => {
-                            if self.read_buf.iter().any(|b| !b.is_ascii_whitespace()) {
+                            if !self.read_buf.only_whitespace() {
                                 return Err(ClientError::Protocol("truncated control message".into()));
                             }
                             return Ok(None);
@@ -237,6 +234,11 @@ impl ClientSession {
 
     /// Send a chat message.
     pub async fn send_chat(&mut self, text: &str) -> Result<(), ClientError> {
+        if text.is_empty() || text.len() > MAX_CHAT_BYTES {
+            return Err(ClientError::Protocol(format!(
+                "chat message must be 1..={MAX_CHAT_BYTES} bytes"
+            )));
+        }
         self.send(&ControlMessage::Chat {
             text: text.to_string(),
         })
@@ -250,6 +252,33 @@ impl ClientSession {
 
     pub async fn select_monitor(&mut self, id: u32) -> Result<(), ClientError> {
         self.send(&ControlMessage::SelectMonitor { id }).await
+    }
+
+    /// Release every remotely held key and mouse button.
+    pub async fn send_release_input(&mut self) -> Result<(), ClientError> {
+        self.send(&ControlMessage::ReleaseInput).await
+    }
+
+    /// Request a remote display resolution change.
+    pub async fn send_set_resolution(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<(), ClientError> {
+        if !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&width)
+            || !(MIN_RESOLUTION..=MAX_RESOLUTION).contains(&height)
+        {
+            return Err(ClientError::Protocol(format!(
+                "resolution must be between {MIN_RESOLUTION} and {MAX_RESOLUTION}"
+            )));
+        }
+        self.send(&ControlMessage::SetResolution { width, height })
+            .await
+    }
+
+    /// Cancel an in-progress file transfer.
+    pub async fn cancel_file_transfer(&mut self, transfer_id: u64) -> Result<(), ClientError> {
+        self.send(&ControlMessage::FileCancel { transfer_id }).await
     }
 
     /// End the session gracefully.
@@ -288,7 +317,7 @@ pub async fn connect(params: ConnectParams<'_>) -> Result<ClientSession, ClientE
 
     let channel = SessionChannel::open(conn.clone()).await?;
     let SessionChannel { send, mut recv, .. } = channel;
-    let mut read_buf: Vec<u8> = Vec::new();
+    let mut read_buf = LineBuffer::new();
 
     // We need to send Hello before reading responses; split send and recv.
     let mut send = send;
@@ -316,28 +345,27 @@ pub async fn connect(params: ConnectParams<'_>) -> Result<ClientSession, ClientE
 
     async fn read_msg(
         recv: &mut quinn::RecvStream,
-        buf: &mut Vec<u8>,
+        buf: &mut LineBuffer,
     ) -> Result<Option<ControlMessage>, ClientError> {
         loop {
-            if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = buf.drain(..=pos).collect();
-                let line = &line[..line.len() - 1];
-                if line.is_empty() {
-                    continue;
+            match buf.next_line() {
+                Ok(Some(line)) => {
+                    return ControlMessage::decode(&line)
+                        .map(Some)
+                        .map_err(|e| ClientError::Protocol(format!("decode: {e}")));
                 }
-                return ControlMessage::decode(line)
-                    .map(Some)
-                    .map_err(|e| ClientError::Protocol(format!("decode: {e}")));
+                Ok(None) => {}
+                Err(e) => return Err(ClientError::Protocol(e.into())),
             }
             let mut chunk = [0u8; 4096];
             match recv.read(&mut chunk).await {
-                Ok(Some(n)) => {
-                    buf.extend_from_slice(&chunk[..n]);
-                    if buf.len() > MAX_CONTROL_LINE {
-                        return Err(ClientError::Protocol("control message too large".into()));
+                Ok(Some(n)) => buf.push(&chunk[..n]),
+                Ok(None) => {
+                    if !buf.only_whitespace() {
+                        return Err(ClientError::Protocol("truncated control message".into()));
                     }
+                    return Ok(None);
                 }
-                Ok(None) => return Ok(None),
                 Err(e) => return Err(ClientError::Closed(e.to_string())),
             }
         }
@@ -446,6 +474,159 @@ pub async fn connect(params: ConnectParams<'_>) -> Result<ClientSession, ClientE
     })
 }
 
+/// Upload one local file on a unidirectional stream after the host accepted
+/// the offer. Writes the 16-byte transfer preamble, then the content with
+/// cancellation checks and progress reporting, and waits for the stream to be
+/// acknowledged by the peer.
+pub async fn upload_file_stream(
+    connection: quinn::Connection,
+    path: PathBuf,
+    transfer_id: u64,
+    size: u64,
+    cancel: Arc<AtomicBool>,
+    mut progress: impl FnMut(u64, u64) + Send,
+) -> Result<(), ClientError> {
+    let mut uni = tokio::time::timeout(Duration::from_secs(15), connection.open_uni())
+        .await
+        .map_err(|_| ClientError::FileTransfer("timed out opening the file stream".into()))?
+        .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
+    let preamble = lrd_proto::encode_file_preamble(transfer_id);
+    uni.write_all(&preamble)
+        .await
+        .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
+    let mut file = tokio::fs::File::open(&path).await?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut written = 0u64;
+    progress(0, size);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = uni.reset(2u32.into());
+            return Err(ClientError::FileTransfer("transfer cancelled".into()));
+        }
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        written = written.saturating_add(n as u64);
+        if written > size {
+            let _ = uni.reset(1u32.into());
+            return Err(ClientError::FileTransfer(
+                "the file changed size during upload".into(),
+            ));
+        }
+        uni.write_all(&buf[..n])
+            .await
+            .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
+        progress(written, size);
+    }
+    if written != size {
+        let _ = uni.reset(1u32.into());
+        return Err(ClientError::FileTransfer(
+            "the file changed size during upload".into(),
+        ));
+    }
+    uni.finish()
+        .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
+    // Wait until the peer has received all stream data.
+    let stopped = tokio::time::timeout(Duration::from_secs(30), uni.stopped())
+        .await
+        .map_err(|_| ClientError::FileTransfer("upload stream was not acknowledged".into()))?;
+    match stopped {
+        Ok(None) => Ok(()),
+        Ok(Some(code)) => Err(ClientError::FileTransfer(format!(
+            "host reset the transfer stream (code {code})"
+        ))),
+        Err(e) => Err(ClientError::FileTransfer(e.to_string())),
+    }
+}
+
+/// Download one file stream from the host after FileGetOffer. Reads the
+/// preamble, verifies the transfer ID, receives into `dest_dir` with a safe
+/// temporary file and verifies the SHA-256 before finalizing.
+#[allow(clippy::too_many_arguments)]
+pub async fn download_file_stream(
+    connection: quinn::Connection,
+    dest_dir: PathBuf,
+    transfer_id: u64,
+    name: String,
+    size: u64,
+    sha256: String,
+    cancel: Arc<AtomicBool>,
+    mut progress: impl FnMut(u64, u64) + Send,
+) -> Result<PathBuf, ClientError> {
+    let mut uni = tokio::time::timeout(Duration::from_secs(15), connection.accept_uni())
+        .await
+        .map_err(|_| ClientError::FileTransfer("timed out waiting for the file stream".into()))?
+        .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
+    let mut preamble = [0u8; FILE_PREAMBLE_LEN];
+    tokio::time::timeout(Duration::from_secs(15), uni.read_exact(&mut preamble))
+        .await
+        .map_err(|_| ClientError::FileTransfer("timed out reading the transfer preamble".into()))?
+        .map_err(|e| ClientError::FileTransfer(format!("missing transfer preamble: {e}")))?;
+    if lrd_proto::decode_file_preamble(&preamble) != Some(transfer_id) {
+        let _ = uni.stop(3u32.into());
+        return Err(ClientError::FileTransfer(
+            "file stream does not match the requested transfer".into(),
+        ));
+    }
+    let mut receiver = crate::files::FileReceiver::new(&dest_dir, &name, size)
+        .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
+    progress(0, size);
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut idle = tokio::time::Instant::now();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = uni.stop(2u32.into());
+            return Err(ClientError::FileTransfer("transfer cancelled".into()));
+        }
+        if receiver.written >= receiver.size {
+            break;
+        }
+        if idle.elapsed() > Duration::from_secs(30) {
+            let _ = uni.stop(1u32.into());
+            return Err(ClientError::FileTransfer("download timed out".into()));
+        }
+        let remaining = receiver.size - receiver.written;
+        let want = buf.len().min(remaining as usize);
+        let read = tokio::time::timeout(Duration::from_secs(30), uni.read(&mut buf[..want])).await;
+        match read {
+            Ok(Ok(Some(n))) if n > 0 => {
+                idle = tokio::time::Instant::now();
+                receiver
+                    .write_chunk(&buf[..n])
+                    .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
+                progress(receiver.written, receiver.size);
+            }
+            Ok(Ok(_)) => break,
+            Ok(Err(e)) => return Err(ClientError::FileTransfer(e.to_string())),
+            Err(_) => {
+                let _ = uni.stop(1u32.into());
+                return Err(ClientError::FileTransfer("download timed out".into()));
+            }
+        }
+    }
+    // Ensure the sender finished and did not append extra bytes.
+    let mut extra = [0u8; 1];
+    let trailing = tokio::time::timeout(Duration::from_secs(10), uni.read(&mut extra)).await;
+    match trailing {
+        Ok(Ok(Some(_))) => {
+            let _ = uni.stop(4u32.into());
+            return Err(ClientError::FileTransfer(
+                "host sent more data than offered".into(),
+            ));
+        }
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => return Err(ClientError::FileTransfer(e.to_string())),
+        Err(_) => {
+            let _ = uni.stop(1u32.into());
+            return Err(ClientError::FileTransfer("download timed out".into()));
+        }
+    }
+    receiver
+        .finish(&sha256)
+        .map_err(|e| ClientError::FileTransfer(e.to_string()))
+}
+
 /// Send a local file to the host. Returns the destination file name chosen by
 /// the host, reported in the final message.
 pub async fn send_file(session: &mut ClientSession, path: &Path) -> Result<String, ClientError> {
@@ -495,29 +676,23 @@ pub async fn send_file(session: &mut ClientSession, path: &Path) -> Result<Strin
         }
     };
     if accepted != 0 {
+        session.cancel_file_transfer(transfer_id).await.ok();
         return Err(ClientError::FileTransfer("unexpected resume offset".into()));
     }
 
-    // Stream file contents on a unidirectional stream.
-    let mut uni = session
-        .connection
-        .open_uni()
-        .await
-        .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
-    {
-        let mut file = tokio::fs::File::open(path).await?;
-        tokio::io::copy(&mut file, &mut uni)
-            .await
-            .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
-        uni.finish()
-            .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
-        // Give the transport a moment to flush the remaining data.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    upload_file_stream(
+        session.connection.clone(),
+        path.to_path_buf(),
+        transfer_id,
+        size,
+        Arc::new(AtomicBool::new(false)),
+        |_, _| {},
+    )
+    .await?;
 
     // Wait for FileDone.
     loop {
-        let ev = tokio::time::timeout(Duration::from_secs(600), session.next_event())
+        let ev = tokio::time::timeout(Duration::from_secs(60), session.next_event())
             .await
             .map_err(|_| {
                 ClientError::FileTransfer("timed out waiting for transfer confirmation".into())
@@ -536,7 +711,6 @@ pub async fn send_file(session: &mut ClientSession, path: &Path) -> Result<Strin
                     ));
                 }
             }
-            Some(ClientEvent::Message(ControlMessage::FileDone { .. })) => continue,
             Some(_) => continue,
             None => {
                 return Err(ClientError::Closed(
@@ -626,32 +800,17 @@ pub async fn download_file(
         }
     };
     let (offer_name, size, sha256) = offer;
-    let mut receiver = crate::files::FileReceiver::new(dest_dir, &offer_name, size, 0)
-        .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
-    let mut uni = tokio::time::timeout(Duration::from_secs(15), session.connection.accept_uni())
-        .await
-        .map_err(|_| ClientError::FileTransfer("timed out waiting for the file stream".into()))?
-        .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
-    progress(0, size);
-    let mut buf = vec![0u8; 64 * 1024];
-    while receiver.written < receiver.size {
-        let read = tokio::time::timeout(Duration::from_secs(300), uni.read(&mut buf))
-            .await
-            .map_err(|_| ClientError::FileTransfer("download timed out".into()))?
-            .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
-        let Some(n) = read else { break };
-        if n == 0 {
-            break;
-        }
-        receiver
-            .write_chunk(&buf[..n])
-            .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
-        progress(receiver.written, receiver.size);
-    }
-    let path = receiver
-        .finish(&sha256)
-        .map_err(|e| ClientError::FileTransfer(e.to_string()))?;
-    Ok(path)
+    download_file_stream(
+        session.connection.clone(),
+        dest_dir.to_path_buf(),
+        transfer_id,
+        offer_name,
+        size,
+        sha256,
+        Arc::new(AtomicBool::new(false)),
+        progress,
+    )
+    .await
 }
 
 /// Records received JPEG frames to an `.mjpeg` file (concatenated JPEG
@@ -664,11 +823,14 @@ pub struct Recording {
 }
 
 impl Recording {
+    /// Create a new recording file. Refuses to overwrite an existing file.
     pub fn create(path: &Path) -> std::io::Result<Recording> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        let file = std::io::BufWriter::with_capacity(64 * 1024, opts.open(path)?);
         Ok(Recording {
             file,
             frames: 0,
@@ -676,16 +838,27 @@ impl Recording {
             path: path.to_path_buf(),
         })
     }
+    /// Append one JPEG frame. Write errors are returned to the caller; the
+    /// caller must stop recording and finish the file on error.
     pub fn write_jpeg(&mut self, data: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
+        if data.is_empty() {
+            return Ok(());
+        }
         self.file.write_all(data)?;
         self.frames += 1;
         self.bytes += data.len() as u64;
         Ok(())
     }
+    /// Flush and sync the recording to disk.
     pub fn finish(mut self) -> std::io::Result<std::path::PathBuf> {
         use std::io::Write;
         self.file.flush()?;
+        let file = self
+            .file
+            .into_inner()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        file.sync_all()?;
         Ok(self.path)
     }
 }

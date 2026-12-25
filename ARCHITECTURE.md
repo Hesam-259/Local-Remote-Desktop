@@ -99,6 +99,20 @@
   see `docs/PLATFORM_LIMITS.md` for exact blockers.
 
 
+## 0.3.0 update: protocol v2 and hardening
+
+- Protocol version 2 adds a 16-byte `LRDFILE2` preamble on file streams, plus
+  `FileCancel`, `ReleaseInput` and `SetResolution` control messages.
+- Host auth is split into `plan_auth` (short lock), lock-free interactive approval
+  (bounded, cancellable) and `commit_auth` (short lock, live policy re-read).
+- `BackendChoice::Factory` lets tests inject a platform (monitors, input recorder,
+  resolution callback). `Platform::set_resolution` is optional and implemented for
+  Linux X11; Windows returns `unsupported`.
+- The capture thread emits black frames while privacy mode is on and reads a shared
+  atomic flag synced from live config.
+- The GUI controller loop is non-blocking: transfers, file listing and clipboard
+  requests run as tasks with timeouts and explicit cancellation.
+
 ## 0.2.0 update: graphical application layer
 
 ```

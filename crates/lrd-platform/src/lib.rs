@@ -17,8 +17,10 @@
 use lrd_proto::{Key, MonitorInfo, MouseButton, RawFrame};
 use thiserror::Error;
 
+pub mod clipboard_text;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod pixel;
 pub mod synthetic;
 #[cfg(windows)]
 pub mod windows;
@@ -103,12 +105,18 @@ pub trait Clipboard: Send {
     fn set_text(&mut self, text: &str) -> Result<(), PlatformError>;
 }
 
+/// Optional native resolution-change operation, injectable for tests.
+pub type ResolutionFn =
+    std::sync::Arc<dyn Fn(u32, u32, u32) -> Result<(), PlatformError> + Send + Sync>;
+
 /// A complete set of platform backends for the current process.
 pub struct Platform {
     pub display_server: DisplayServer,
     pub capture: Box<dyn Capture>,
     pub input: Box<dyn Input>,
     pub clipboard: Option<Box<dyn Clipboard>>,
+    /// Overrides the built-in resolution implementation when set (tests).
+    pub set_resolution: Option<ResolutionFn>,
 }
 
 /// Detect the display server from the environment without opening devices.
@@ -177,6 +185,7 @@ fn open_windows() -> Result<Platform, PlatformError> {
         capture: Box::new(capture),
         input: Box::new(input),
         clipboard: Some(Box::new(clipboard)),
+        set_resolution: None,
     })
 }
 
@@ -197,6 +206,7 @@ fn open_linux_x11() -> Result<Platform, PlatformError> {
         capture: Box::new(capture),
         input: Box::new(input),
         clipboard,
+        set_resolution: None,
     })
 }
 
@@ -248,6 +258,54 @@ pub fn lock_workstation() -> Result<(), PlatformError> {
     {
         Err(PlatformError::Unsupported(
             "locking is not supported on this OS".into(),
+        ))
+    }
+}
+
+/// Request a new resolution for one monitor. Returns `Unsupported` when the
+/// platform cannot change display modes. This is a best-effort operation:
+/// callers must check the result and tell the user when it fails.
+pub fn set_monitor_resolution(
+    monitor_id: u32,
+    width: u32,
+    height: u32,
+) -> Result<(), PlatformError> {
+    set_monitor_resolution_with(monitor_id, width, height, None)
+}
+
+/// As [`set_monitor_resolution`], optionally using an injected implementation.
+pub fn set_monitor_resolution_with(
+    monitor_id: u32,
+    width: u32,
+    height: u32,
+    resolution_fn: Option<&ResolutionFn>,
+) -> Result<(), PlatformError> {
+    if !(lrd_proto::MIN_RESOLUTION..=lrd_proto::MAX_RESOLUTION).contains(&width)
+        || !(lrd_proto::MIN_RESOLUTION..=lrd_proto::MAX_RESOLUTION).contains(&height)
+    {
+        return Err(PlatformError::Other(format!(
+            "resolution {width}x{height} is out of range"
+        )));
+    }
+    if let Some(f) = resolution_fn {
+        return f(monitor_id, width, height);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::set_resolution(monitor_id, width, height)
+    }
+    #[cfg(windows)]
+    {
+        let _ = (monitor_id, width, height);
+        Err(PlatformError::Unsupported(
+            "changing the display resolution is not implemented on Windows".into(),
+        ))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (monitor_id, width, height);
+        Err(PlatformError::Unsupported(
+            "changing the display resolution is not supported on this OS".into(),
         ))
     }
 }

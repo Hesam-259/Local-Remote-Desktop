@@ -190,3 +190,48 @@ Changes reviewed and made:
   transport encryption and integrity. Windows hardware-specific behaviour, audio,
   Wayland, keyring and codecs remain unimplemented/unverified as stated in
   `docs/PLATFORM_LIMITS.md`. No professional penetration test was performed.
+
+## 0.3.0 hardening update (2026-12-25)
+
+Protocol version 2. Changes reviewed and made:
+- **Host auth no longer holds the shared lock during user approval.** The decision
+  is split into `plan_auth` (short lock), approval without any lock (bounded to 4
+  concurrent prompts, 60 s timeout, cancelled on disconnect or host shutdown) and
+  `commit_auth` (short lock that re-reads live policy). Blocking or revoking a
+  device while its prompt is open denies the session. Tests: parallel approval and
+  policy change during approval in `tests/hardening.rs`.
+- **Connection and memory bounds:** at most 16 concurrent host connections, a
+  bounded rate-limiter table (1024 entries, TTL/eviction), bounded control lines in
+  the transport/client/host (`LineBuffer`), chat capped at 4096 bytes, approval
+  prompt concurrency capped at 4.
+- **File transfer hardening:** protocol v2 adds a 16-byte `LRDFILE2` preamble that
+  binds each unidirectional stream to its transfer id; a wrong preamble is rejected
+  (`transfer_id_mismatch`). One active transfer per session; explicit cancel
+  (`FileCancel`); `FileDone` is always sent for accepted transfers; resume is
+  rejected (`resume_not_supported`). Receive timeouts and extra-data checks are
+  enforced. The receiver uses random `.lrd-*.part` temporary names, `create_new` /
+  `openat`/`linkat` on Unix and `create_new` + `hard_link` on Windows so an
+  existing file is never overwritten and traversal is rejected at open time.
+- **Input safety:** permission and platform errors are propagated to the controller
+  (deduplicated per failure); failed input releases all held keys/buttons; the host
+  releases everything on disconnect; the controller can send `ReleaseInput`.
+- **Display/input validation:** monitor ids must exist (`no_such_monitor`); display
+  actions require the display permission; resolution is validated to 320–7680 and
+  checked against the re-enumerated monitor after the change. Unsupported platforms
+  report `resolution_unsupported`.
+- **Privacy mode:** while enabled the host sends solid black frames to the
+  controller only. The physical monitor is not blanked and local input is not
+  blocked; this is stated in the UI and docs.
+- **Platform memory safety:** Windows capture uses RAII GDI objects and a top-down
+  DIB section; Windows clipboard reads are bounded by the HGLOBAL size with RAII
+  handles. X11 image conversion validates visual masks/bits-per-pixel and handles
+  byte order and row padding (`pixel.rs`).
+- **Recording:** refuses to overwrite (`create_new`), stops on write error, flushes
+  and fsyncs on finish.
+- **Release integrity:** CI pins actions to commit SHAs and generates SHA-256
+  checksums, a Cargo.lock-based SBOM and bundled license notices. Packages remain
+  unsigned; the SBOM is an inventory, not a vulnerability scan.
+- **Not changed / still open:** no professional penetration test; no signed
+  packages; audio, H.264/hardware codecs, Wayland, OS keyring and global hotkeys
+  remain unimplemented; real Windows/Linux hardware and two-machine LAN testing
+  remain unverified.

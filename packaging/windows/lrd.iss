@@ -1,4 +1,4 @@
-; Inno Setup script for Local Remote Desktop (LRD) 0.2.0.
+; Inno Setup script for Local Remote Desktop (LRD) 0.3.0.
 ; Compile with Inno Setup 6 (iscc packaging\windows\lrd.iss) after
 ;   cargo build --release --workspace
 ; No code signing certificate is available; the installer is unsigned.
@@ -8,7 +8,7 @@
 
 #define MyAppName "Local Remote Desktop"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0"
+  #define MyAppVersion "0.3.0"
 #endif
 #define MyAppPublisher "LRD project"
 #define MyAppExeName "lrd-desktop.exe"

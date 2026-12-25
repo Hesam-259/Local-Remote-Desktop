@@ -10,6 +10,10 @@ See [docs/PACKAGING.md](../docs/PACKAGING.md) for full details and execution sta
 | `windows/build-portable.ps1` | `packaging/out/LRD-<version>-windows-x64-portable.zip` | Provided; runs in Windows CI |
 | `windows/lrd.iss` | Inno Setup `.exe` installer | Provided; runs in Windows CI |
 
+Release metadata is produced by `python3 tools/make_release_metadata.py --out packaging/out <files>`:
+it writes `SHA256SUMS`, a Cargo.lock-based SBOM (`lrd-<version>-sbom.cdx.json`) and a
+`licenses/` folder. CI runs it for Linux and Windows packages and verifies checksums.
+
 Build the release binaries first: `cargo build --release --workspace`.
 Set `LRD_SKIP_BUILD=1` for the Linux scripts to reuse existing release binaries.
 

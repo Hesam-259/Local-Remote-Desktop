@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 
 /// Application identifier used in packets and ALPN.
 pub const PRODUCT: &str = "Local Remote Desktop";
-pub const PROTOCOL_VERSION: u16 = 1;
+/// Bumped to 2: file data streams start with a transfer-id preamble and the
+/// control channel gained cancel, release-input and resolution messages.
+pub const PROTOCOL_VERSION: u16 = 2;
 pub const ALPN: &[u8] = b"lrd/1";
 /// UDP port used for LAN discovery.
 pub const DISCOVERY_PORT: u16 = 47820;
@@ -26,6 +28,34 @@ pub const MAX_CHUNK_PAYLOAD: usize = 1100;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// Largest width or height accepted in a video chunk header.
 pub const MAX_FRAME_DIMENSION: u16 = 8192;
+/// Maximum chat message length in bytes (UTF-8).
+pub const MAX_CHAT_BYTES: usize = 4096;
+/// Magic prefix of the unidirectional file-data stream (version 2).
+pub const FILE_STREAM_MAGIC: &[u8; 8] = b"LRDFILE2";
+/// Preamble length: 8-byte magic followed by the 8-byte transfer id (LE).
+pub const FILE_PREAMBLE_LEN: usize = 16;
+/// Smallest and largest accepted remote resolution request dimensions.
+pub const MIN_RESOLUTION: u32 = 320;
+pub const MAX_RESOLUTION: u32 = 7680;
+
+/// Encode the file-stream preamble for a transfer id.
+pub fn encode_file_preamble(transfer_id: u64) -> [u8; FILE_PREAMBLE_LEN] {
+    let mut b = [0u8; FILE_PREAMBLE_LEN];
+    b[..8].copy_from_slice(FILE_STREAM_MAGIC);
+    b[8..].copy_from_slice(&transfer_id.to_le_bytes());
+    b
+}
+
+/// Decode a file-stream preamble. Returns the transfer id, or `None` when the
+/// magic does not match.
+pub fn decode_file_preamble(b: &[u8]) -> Option<u64> {
+    if b.len() != FILE_PREAMBLE_LEN || &b[..8] != FILE_STREAM_MAGIC {
+        return None;
+    }
+    Some(u64::from_le_bytes([
+        b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15],
+    ]))
+}
 
 pub const DISCOVERY_MAGIC: &str = "LRD-DISCOVERY-1";
 pub const DISCOVERY_GROUP_V4: &str = "239.255.42.89";
@@ -87,6 +117,15 @@ impl Permissions {
             .map(|(_, n)| *n)
             .collect()
     }
+    /// True when no unknown permission bits are set.
+    pub fn is_valid(self) -> bool {
+        (self.0 & !Permissions::ALL.0) == 0
+    }
+    /// Drop unknown permission bits.
+    pub fn clean(self) -> Permissions {
+        Permissions(self.0 & Permissions::ALL.0)
+    }
+
     pub fn from_names(names: &[&str]) -> Permissions {
         let mut p = Permissions::NONE;
         for n in names {
@@ -442,6 +481,18 @@ pub enum ControlMessage {
     },
     /// Controller -> host or host -> controller: request remote workstation lock.
     LockRemote,
+    /// Controller -> host: abort an active file transfer (upload or download).
+    FileCancel {
+        transfer_id: u64,
+    },
+    /// Controller -> host: release every key and mouse button the host is
+    /// currently holding on the controller's behalf.
+    ReleaseInput,
+    /// Controller -> host: request a remote display resolution change.
+    SetResolution {
+        width: u32,
+        height: u32,
+    },
     /// Controller -> host: request graceful session end.
     EndSession {
         reason: Option<String>,
@@ -1014,6 +1065,18 @@ mod tests {
         assert!(ControlMessage::decode(&huge).is_err());
         // Truncated header is rejected.
         assert!(VideoChunkHeader::decode(&[MEDIA_VIDEO]).is_none());
+        // File stream preamble roundtrips and rejects wrong magic/length.
+        let id = 0x1122_3344_5566_7788u64;
+        let pre = encode_file_preamble(id);
+        assert_eq!(decode_file_preamble(&pre), Some(id));
+        assert_eq!(decode_file_preamble(&pre[..15]), None);
+        let mut bad = pre;
+        bad[0] = b'X';
+        assert_eq!(decode_file_preamble(&bad), None);
+        // Permission validation rejects unknown bits.
+        assert!(Permissions::ALL.is_valid());
+        assert!(!Permissions(1 << 20).is_valid());
+        assert_eq!(Permissions(1 << 20).clean(), Permissions::NONE);
         // Non-media kind byte is rejected.
         let mut hdr = VideoChunkHeader {
             codec: Codec::Mjpeg,
