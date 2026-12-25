@@ -3,9 +3,30 @@
 All notable changes are documented here. Format based on Keep a Changelog;
 the project uses semantic versioning.
 
-## [0.2.0] — 2026-12-24
+## [0.2.0] — 2026-12-24 (final hardening 2026-12-25)
 
 Graphical desktop release.
+
+### Fixed in final 0.2.0 hardening (2026-12-25)
+
+- Windows CI compile/clippy failures: `LocalFree` from `Win32::Foundation`,
+  `crate::config::restrict_permissions` path, unnecessary `unsafe`, `Default` impls,
+  `as_chunks_mut::<4>()` rewrite. Windows fmt/clippy/build/tests now run in CI.
+- Handshake `read_msg` in `lrd-core::client` enforces the 256 KiB control-line limit
+  and preserves protocol errors; frame reassembler rejects payloads over 1100 bytes.
+- File transfers on one session are serialized (`transfer_in_progress` for a
+  concurrent offer); dropped downloads remove their `.part` file.
+- Closing the window without a tray now saves config, disconnects, stops the host
+  and exits; `--start-minimized` only hides when a tray exists.
+- `ed25519-dalek` 2.2.0 → 3.0.0, `curve25519-dalek` 4.1.3 → 5.1.0 (removes
+  RUSTSEC-2026-0620). `cargo audit`: 0 vulnerabilities, 8 documented
+  unmaintained/yanked transitive warnings.
+- Added root `LICENSE` (GPL-3.0-only), `LICENSE-MIT` (MIT), `THIRD_PARTY_LICENSES.md`
+  and `packaging/linux/copyright`; packages bundle license texts and OFL notice.
+- CI split into `linux-checks`, `linux-packages` (DEB/AppImage/RPM),
+  `windows-checks`, `windows-packages` (portable ZIP/Inno Setup) and
+  `dependency-audit` jobs.
+- 80 automated tests pass locally (was 75).
 
 ### Added
 
@@ -34,7 +55,7 @@ Graphical desktop release.
   blocking GUI approver does not stall QUIC I/O; control lines and frame
   reassembly are bounded.
 - Workspace is clippy-clean with `-D warnings` and formatted.
-- 75 automated tests pass.
+- 80 automated tests pass.
 
 ### Not included
 

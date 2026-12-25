@@ -84,7 +84,10 @@ synthetic 1280x720 capture backend and loopback QUIC reported approximately
 4 FPS and about 965 kbps in the controller stats line at the tour's default
 throttled capture settings, with 0 dropped frames and 5 ms QUIC RTT. These
 numbers come from the scenario log, not a controlled benchmark, and do not
-represent physical hardware, real screen capture or a real LAN. The release
-binary sizes are about 11 MB per executable (`lrd-desktop`) before packaging;
-the `.deb` is 12 MB. No memory-growth measurement of a long GUI session was
-completed.
+represent physical hardware, real screen capture or a real LAN. Release
+binary sizes measured on 2026-12-25 (stripped): `lrd-desktop` 26 MB, `lrd` 4.2 MB,
+`lrdd` 4.0 MB; the rebuilt `.deb` is 12,092,250 bytes (about 12 MB). No
+memory-growth measurement of a long GUI session was completed. The 2026-12-25
+hardening changes (dependency upgrade, bounds checks, transfer serialization, docs)
+did not alter the MJPEG pipeline; the numbers above are the only measurements taken
+and no new benchmark was run.

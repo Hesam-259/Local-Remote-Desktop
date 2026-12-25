@@ -66,12 +66,12 @@ pub fn write_identity(path: &Path, id: &Identity) -> std::io::Result<()> {
         bytes.extend_from_slice(DPAPI_MAGIC);
         bytes.extend_from_slice(&protected);
         std::fs::write(path, bytes)?;
-        restrict_permissions(path);
+        crate::config::restrict_permissions(path);
     }
     #[cfg(not(any(unix, windows)))]
     {
         std::fs::write(path, id.seed())?;
-        restrict_permissions(path);
+        crate::config::restrict_permissions(path);
     }
     Ok(())
 }

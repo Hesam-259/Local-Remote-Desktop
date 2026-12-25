@@ -16,7 +16,8 @@ foreach ($f in @("lrd-desktop.exe", "lrd.exe", "lrdd.exe")) {
   if (-not (Test-Path $src)) { throw "Missing $src - run cargo build --release --workspace first" }
   Copy-Item $src $Stage
 }
-Copy-Item (Join-Path $Root "README.md"), (Join-Path $Root "USER_GUIDE.md"), (Join-Path $Root "INSTALLATION.md"), (Join-Path $Root "TROUBLESHOOTING.md") $Stage
+Copy-Item (Join-Path $Root "README.md"), (Join-Path $Root "USER_GUIDE.md"), (Join-Path $Root "INSTALLATION.md"), (Join-Path $Root "TROUBLESHOOTING.md"), (Join-Path $Root "LICENSE"), (Join-Path $Root "LICENSE-MIT"), (Join-Path $Root "THIRD_PARTY_LICENSES.md") $Stage
+Copy-Item (Join-Path $Root "crates\lrd-gui\fonts\OFL.txt") (Join-Path $Stage "OFL-Vazirmatn.txt")
 # Documents for the portable folder.
 Set-Content -Path (Join-Path $Stage "START-HERE.txt") -Encoding UTF8 -Value @"
 Local Remote Desktop $Version (portable)

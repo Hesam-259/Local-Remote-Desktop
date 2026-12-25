@@ -33,7 +33,9 @@ attempts, identity mismatch).
 - Use toolbar quality / FPS controls to adapt to the link. MJPEG is the codec.
 - **Clipboard**: send local clipboard to host or get the host clipboard.
 - **Files**: upload a selected local file; download a named remote file to your receive
-  folder. Watch the progress bar; cancel is available during a transfer.
+  folder. Watch the progress bar. One transfer runs at a time per session; a second
+  offer returns `transfer_in_progress`. Transfers cannot be cancelled or resumed in
+  0.2.0.
 - **Chat**: text messages go to the host user.
 - **Record**: writes received frames to an `.mjpeg` file in the recording folder.
 - **Info**: FPS, kbps, RTT, dropped frames and remote resolution.
@@ -43,8 +45,8 @@ attempts, identity mismatch).
 
 If the connection drops unexpectedly (network interruption, host restart), the
 controller retries automatically with bounded backoff: up to 5 attempts, waiting 1, 2,
-4, 8 and 16 seconds. The status is shown in the UI and retries can be cancelled by
-disconnecting. Deliberate disconnect and authentication failures are never retried
+4, 8 and 16 seconds. The status is shown in the UI; pressing **Disconnect** stops the
+retry loop. Deliberate disconnect and authentication failures are never retried
 automatically.
 
 Failures while reconnecting keep the last error visible. If the host is back but the
@@ -53,7 +55,8 @@ identity changed unexpectedly, the connection is refused (device spoofing protec
 ## 5. Clipboard notes
 
 - Linux X11: the controller reads and writes the X11 clipboard selection.
-- Windows: uses the Win32 clipboard; compiles on Windows.
+- Windows: uses the Win32 clipboard; built on the Windows CI runner, not exercised on
+  physical Windows hardware here.
 - Clipboard content is sent only when the host grants the clipboard permission.
 
 ## 6. When connection fails

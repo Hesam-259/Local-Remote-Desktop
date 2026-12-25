@@ -331,7 +331,12 @@ pub async fn connect(params: ConnectParams<'_>) -> Result<ClientSession, ClientE
             }
             let mut chunk = [0u8; 4096];
             match recv.read(&mut chunk).await {
-                Ok(Some(n)) => buf.extend_from_slice(&chunk[..n]),
+                Ok(Some(n)) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.len() > MAX_CONTROL_LINE {
+                        return Err(ClientError::Protocol("control message too large".into()));
+                    }
+                }
                 Ok(None) => return Ok(None),
                 Err(e) => return Err(ClientError::Closed(e.to_string())),
             }
@@ -342,8 +347,7 @@ pub async fn connect(params: ConnectParams<'_>) -> Result<ClientSession, ClientE
     let server_hello =
         tokio::time::timeout(Duration::from_secs(10), read_msg(&mut recv, &mut read_buf))
             .await
-            .map_err(|_| ClientError::Protocol("server hello timed out".into()))?
-            .map_err(|e| ClientError::Closed(e.to_string()))?
+            .map_err(|_| ClientError::Protocol("server hello timed out".into()))??
             .ok_or_else(|| ClientError::Closed("server closed the connection".into()))?;
     let (server, monitors) = match server_hello {
         ControlMessage::ServerHello { peer, monitors, .. } => (peer, monitors),
@@ -368,8 +372,7 @@ pub async fn connect(params: ConnectParams<'_>) -> Result<ClientSession, ClientE
                 ClientError::Auth(
                     "the remote device did not answer the authentication request in time".into(),
                 )
-            })?
-            .map_err(|e| ClientError::Closed(e.to_string()))?
+            })??
             .ok_or_else(|| ClientError::Auth("the remote device closed the connection".into()))?;
     let (permissions, paired) = match auth_msg {
         ControlMessage::AuthResult {

@@ -16,11 +16,14 @@ fi
 
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
-         "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+         "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/doc/lrd"
 install -m 0755 target/release/lrd-desktop "$APPDIR/usr/bin/lrd-desktop"
 install -m 0755 target/release/lrd         "$APPDIR/usr/bin/lrd"
 install -m 0755 target/release/lrdd        "$APPDIR/usr/bin/lrdd"
 install -m 0644 crates/lrd-gui/assets/icon-256.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/lrd.png"
+install -m 0644 README.md INSTALLATION.md LICENSE LICENSE-MIT THIRD_PARTY_LICENSES.md \
+  "$APPDIR/usr/share/doc/lrd/"
+install -m 0644 crates/lrd-gui/fonts/OFL.txt "$APPDIR/usr/share/doc/lrd/OFL-Vazirmatn.txt"
 cat > "$APPDIR/usr/share/applications/lrd-desktop.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application

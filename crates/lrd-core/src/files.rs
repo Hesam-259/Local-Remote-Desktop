@@ -300,6 +300,19 @@ mod tests {
     }
 
     #[test]
+    fn dropping_receiver_removes_partial_file() {
+        let dir = tmp("drop");
+        let mut r = FileReceiver::new(&dir, "partial.bin", 100, 0).unwrap();
+        r.write_chunk(b"only part").unwrap();
+        let part = dir.join("partial.bin.part");
+        assert!(part.exists());
+        drop(r);
+        assert!(!part.exists(), "partial file must be removed on drop");
+        assert!(!dir.join("partial.bin").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn sha256_file_matches() {
         let dir = tmp("sha");
         let p = dir.join("x.bin");

@@ -4,12 +4,15 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  linux:
-    name: Linux build, GUI tests and packages
+  linux-checks:
+    name: Linux format, lint, build and tests
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -22,43 +25,81 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             xvfb libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcb1 libfontconfig1 \
-            fonts-dejavu-core dpkg-dev fuse libfuse2 file
+            fonts-dejavu-core
       - name: Format check
         run: cargo fmt --all -- --check
-      - name: Clippy (deny warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (deny warnings, all targets and features)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Build
-        run: cargo build --workspace
-      - name: Tests (unit, loopback integration, GUI smoke under Xvfb)
-        run: xvfb-run -a cargo test --workspace
+        run: cargo build --workspace --all-features
+      - name: Tests (unit, loopback integration, X11 backend, GUI smoke under Xvfb)
+        run: xvfb-run -a cargo test --workspace --all-features
+
+  linux-packages:
+    name: Linux release packages (DEB, AppImage, RPM)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcb1 libfontconfig1 \
+            dpkg-dev fuse libfuse2 file rpm
       - name: Release build
         run: cargo build --release --workspace
       - name: Build .deb
         run: LRD_SKIP_BUILD=1 ./packaging/linux/build-deb.sh
       - name: Build AppImage
         run: LRD_SKIP_BUILD=1 ./packaging/linux/build-appimage.sh
+      - name: Build RPM
+        run: LRD_SKIP_BUILD=1 ./packaging/linux/build-rpm.sh
+      - name: Verify packages exist
+        run: |
+          ls -l packaging/out/*.deb packaging/out/*.AppImage packaging/out/*.rpm
+          ls -l target/release/lrd-desktop target/release/lrd target/release/lrdd
       - name: Upload Linux packages and binaries
         uses: actions/upload-artifact@v4
         with:
           name: lrd-linux-x64
+          if-no-files-found: error
           path: |
             target/release/lrd-desktop
             target/release/lrd
             target/release/lrdd
             packaging/out/*.deb
             packaging/out/*.AppImage
+            packaging/out/*.rpm
 
-  windows:
-    name: Windows build and portable package
+  windows-checks:
+    name: Windows format, lint, build and tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (deny warnings, all targets and features)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Build
+        run: cargo build --workspace --all-features
+      - name: Tests
+        run: cargo test --workspace --all-features
+
+  windows-packages:
+    name: Windows release packages (portable ZIP, Inno Setup installer)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build
+      - name: Release build
         run: cargo build --release --workspace
-      - name: Tests
-        run: cargo test --workspace
       - name: Portable ZIP
         shell: pwsh
         run: ./packaging/windows/build-portable.ps1
@@ -67,13 +108,33 @@ jobs:
         run: |
           choco install innosetup -y --no-progress
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\windows\lrd.iss
+      - name: Verify packages exist
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem "packaging/out/LRD-*-windows-x64-portable.zip"
+          $exe = Get-ChildItem "packaging/out/LRD-Setup-*.exe"
+          if (-not $zip) { throw "portable ZIP was not produced" }
+          if (-not $exe) { throw "Inno Setup installer was not produced" }
+          Get-ChildItem packaging/out | Format-Table Name, Length
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: lrd-windows-x64
+          if-no-files-found: error
           path: |
             packaging/out/LRD-*-windows-x64-portable.zip
             packaging/out/LRD-Setup-*.exe
+
+  dependency-audit:
+    name: Dependency security audit (cargo audit)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Audit locked dependencies
+        run: cargo audit
 
 # Notes:
 # - github windows-latest is a server runner; it compiles and tests the
@@ -81,6 +142,7 @@ jobs:
 #   capture and SendInput injection are NOT validated there. Test them on a
 #   real Windows 10/11 machine (see INSTALLATION.md).
 # - Linux GUI tests run under Xvfb (virtual X11). Wayland capture/input goes
-#   through the XDG portal and is not exercised on CI; verify it on a real
-#   Wayland session.
-# - Installers are unsigned (no code-signing certificate).
+#   through the XDG portal and is not implemented or exercised on CI.
+# - Installers and packages are unsigned (no code-signing certificate).
+# - Warnings from cargo audit (for example unmaintained transitive crates)
+#   are shown in the job log; vulnerabilities fail the job.

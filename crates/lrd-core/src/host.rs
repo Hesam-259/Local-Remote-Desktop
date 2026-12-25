@@ -563,6 +563,10 @@ async fn handle_connection(
     let mut last_clipboard: Option<String> =
         clipboard.as_mut().and_then(|c| c.get_text().ok().flatten());
     let mut last_error_code: Option<String> = None;
+    // One upload/download at a time per session. QUIC unidirectional streams
+    // carry no transfer id, so concurrent transfers could otherwise pair a
+    // stream with the wrong file offer.
+    let file_busy = Arc::new(AtomicBool::new(false));
     let end_reason: String;
 
     let mut clip_tick = tokio::time::interval(Duration::from_millis(600));
@@ -697,6 +701,8 @@ async fn handle_connection(
                             send_control(&send, &ControlMessage::FileReject { transfer_id, reason: "permission_denied".into() }).await;
                         } else if offset != 0 {
                             send_control(&send, &ControlMessage::FileReject { transfer_id, reason: "resume_not_supported".into() }).await;
+                        } else if file_busy.swap(true, Ordering::SeqCst) {
+                            send_control(&send, &ControlMessage::FileReject { transfer_id, reason: "transfer_in_progress".into() }).await;
                         } else {
                             let (receive_dir, enabled) = {
                                 let s = shared.lock().unwrap();
@@ -706,6 +712,7 @@ async fn handle_connection(
                                 )
                             };
                             if !enabled {
+                                file_busy.store(false, Ordering::SeqCst);
                                 send_control(&send, &ControlMessage::FileReject { transfer_id, reason: "file_transfer_disabled".into() }).await;
                             } else {
                                 let accepted = lrd_core_files_prepare(&receive_dir, &name, size);
@@ -720,8 +727,9 @@ async fn handle_connection(
                                         let pid = peer_id.clone();
                                         let pname = peer.name.clone();
                                         let akey = addr_key.clone();
+                                        let busy2 = file_busy.clone();
                                         tokio::spawn(async move {
-                                            let result = receive_file(conn2, &receive_dir, name, size, sha256).await;
+                                            let result = receive_file(conn2, &receive_dir, name, size, sha256, busy2).await;
                                             let (ok, reason) = match &result {
                                                 Ok(path) => {
                                                     audit2.security("file_received", Some(&pid), Some(&pname), Some(&akey), Some(&format!("size={size}")));
@@ -743,6 +751,7 @@ async fn handle_connection(
                                         });
                                     }
                                     Err(reason) => {
+                                        file_busy.store(false, Ordering::SeqCst);
                                         send_control(&send, &ControlMessage::FileReject { transfer_id, reason }).await;
                                     }
                                 }
@@ -778,6 +787,8 @@ async fn handle_connection(
                                 reason: "permission_denied".into(),
                             })
                             .await;
+                        } else if file_busy.swap(true, Ordering::SeqCst) {
+                            send_control(&send, &ControlMessage::FileReject { transfer_id, reason: "transfer_in_progress".into() }).await;
                         } else {
                             let dir = {
                                 let s = shared.lock().unwrap();
@@ -785,6 +796,7 @@ async fn handle_connection(
                             };
                             match resolve_shared_file(&dir, &name) {
                                 Err(reason) => {
+                                    file_busy.store(false, Ordering::SeqCst);
                                     send_control(&send, &ControlMessage::FileReject { transfer_id, reason }).await;
                                 }
                                 Ok(path) => {
@@ -810,9 +822,16 @@ async fn handle_connection(
                                                 let pname = peer.name.clone();
                                                 let akey = addr_key.clone();
                                                 let fname = name.clone();
+                                                let busy2 = file_busy.clone();
                                                 tokio::spawn(async move {
                                                     let res: Result<(), String> = async {
-                                                        let mut uni = conn2.open_uni().await.map_err(|e| e.to_string())?;
+                                                        // Hold the busy flag only until the
+                                                        // unidirectional stream exists; after
+                                                        // that its bytes belong to this file.
+                                                        let guard = FileBusyGuard(busy2);
+                                                        let open = conn2.open_uni().await;
+                                                        drop(guard);
+                                                        let mut uni = open.map_err(|e| e.to_string())?;
                                                         let mut file = tokio::fs::File::open(&path).await.map_err(|e| e.to_string())?;
                                                         tokio::io::copy(&mut file, &mut uni).await.map_err(|e| e.to_string())?;
                                                         uni.finish().map_err(|e| e.to_string())?;
@@ -831,9 +850,12 @@ async fn handle_connection(
                                                         }
                                                     }
                                                 });
+                                            } else {
+                                                file_busy.store(false, Ordering::SeqCst);
                                             }
                                         }
                                         Err(e) => {
+                                            file_busy.store(false, Ordering::SeqCst);
                                             send_control(&send, &ControlMessage::FileReject {
                                                 transfer_id,
                                                 reason: format!("cannot read file: {e}"),
@@ -921,13 +943,17 @@ async fn receive_file(
     name: String,
     size: u64,
     sha256: String,
+    busy: Arc<AtomicBool>,
 ) -> Result<std::path::PathBuf, String> {
     use crate::files::FileReceiver;
+    let guard = FileBusyGuard(busy);
     let mut receiver = FileReceiver::new(dir, &name, size, 0).map_err(|e| e.to_string())?;
     let mut uni = tokio::time::timeout(Duration::from_secs(15), conn.accept_uni())
         .await
         .map_err(|_| "timed out waiting for file stream".to_string())?
         .map_err(|e| e.to_string())?;
+    // The stream is now paired with this offer; allow the next transfer.
+    drop(guard);
     let mut buf = vec![0u8; 64 * 1024];
     let result = async {
         loop {
@@ -1027,6 +1053,15 @@ enum CaptureCmd {
     SelectMonitor(MonitorInfo),
     Quality(QualityUpdate),
     Stop,
+}
+
+/// Clears the per-session "file transfer busy" flag when dropped.
+struct FileBusyGuard(Arc<AtomicBool>);
+
+impl Drop for FileBusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

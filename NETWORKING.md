@@ -51,8 +51,11 @@ identity is pinned to the expected device ID when known.
   and 10 s on the host accept path.
 - Datagram buffers 8 MiB each direction; oversized queues drop datagrams rather
   than growing (real-time frames are replaceable, newest wins).
-- Streams: control (bidirectional, JSON lines), file data (unidirectional,
-  raw bytes after a `FileAccept`), chat and clipboard use the control stream.
+- Streams: control (bidirectional, JSON lines; both sides cap a line at 256 KiB),
+  file data (unidirectional, raw bytes after a `FileAccept`), chat and clipboard use
+  the control stream. Only one file transfer may be in progress per session at a
+  time; a second offer is rejected with `transfer_in_progress` until the current
+  stream is paired/finished.
 - Congestion control: QUIC's default (Cubic) with application-level adaptation
   on top (quality, scale, FPS).
 
@@ -87,7 +90,9 @@ JSON lines (max 256 KiB): `Hello`, `ServerHello`, `AuthResult`, `SessionStarted`
   timestamp, keyframe flag).
 - The receiver keeps at most 8 incomplete frames in a `BTreeMap`; the oldest
   incomplete frame is discarded when a newer one arrives. Out-of-order chunks
-  are placed by index. Incomplete frames are dropped and counted.
+  are placed by index. Chunks declaring more than 1100 payload bytes or an invalid
+  header size are rejected before allocation. Incomplete frames are dropped and
+  counted.
 - Input is sent reliably on the control stream (never dropped, ordered), so
   key-up/key-down pairs cannot be lost.
 

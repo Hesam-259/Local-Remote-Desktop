@@ -5,8 +5,9 @@ This file is for coding agents and contributors working on this repository.
 ## Product
 
 LAN-only remote desktop for Windows 10/11 and Linux (X11). No cloud, no relay,
-no telemetry, no internet at runtime. Binary names: `lrdd` (host agent) and
-`lrd` (controller CLI). Repository: `Hesam-259/Local-Remote-Desktop`.
+no telemetry, no internet at runtime. Primary GUI: `lrd-desktop` (`crates/lrd-gui`);
+other binaries: `lrdd` (host agent) and `lrd` (controller CLI). Repository:
+`Hesam-259/Local-Remote-Desktop`.
 
 ## Architecture (short)
 
@@ -21,7 +22,8 @@ no telemetry, no internet at runtime. Binary names: `lrdd` (host agent) and
 - Control plane: newline-delimited JSON `ControlMessage` on one bidirectional
   stream. Media plane: QUIC datagrams carrying fragmented MJPEG frames
   (28-byte header, max 1100 payload bytes per chunk, keyframe-only codec,
-  reassembler keeps at most 8 incomplete frames and drops the oldest).
+  reassembler keeps at most 8 incomplete frames, drops the oldest and rejects
+  payloads over 1100 bytes).
 - Discovery: signed JSON packets over UDP 47820 to 255.255.255.255, multicast
   239.255.42.89 and 127.0.0.1. Signature covers every field; the device ID must
   equal the hash of the embedded public key.
@@ -54,9 +56,14 @@ Detailed docs: `ARCHITECTURE.md`, `NETWORKING.md`, `SECURITY.md`,
 
 ```bash
 cargo build --workspace
-cargo test --workspace          # 75 tests: unit + loopback integration + CLI + GUI smoke (needs display)
-cargo check -p lrd-platform --target x86_64-pc-windows-msvc   # Windows type check
+cargo test --workspace --all-features   # 80 tests; GUI smoke + X11 need DISPLAY (xvfb-run -a)
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo fmt --all -- --check
+cargo audit                              # 0 vulnerabilities (see TESTING.md)
+cargo check -p lrd-platform --target x86_64-pc-windows-msvc   # partial Windows type check from Linux
 ```
+Full Windows fmt/clippy/build/tests and packages run on `windows-latest` in CI
+(the whole workspace check from Linux needs the Windows MSVC C toolchain for `ring`).
 
 Requirements: Rust stable, a C compiler, `make` (for `ring`). No X11/Wayland
 development headers are needed (pure-Rust `x11rb`). See `BUILD.md`.
@@ -69,7 +76,9 @@ development headers are needed (pure-Rust `x11rb`). See `BUILD.md`.
   restrictions; a real implementation needs XDG Desktop Portal + PipeWire.
 - **Windows**: GDI capture, `SendInput`/`SetCursorPos`, clipboard, monitors.
   Runs as a normal user; no service, no secure-desktop capture. Windows code
-  type-checks with the MSVC target but has not been run on real hardware yet.
+  builds, lints and passes tests on the Windows CI runner; real desktop capture,
+  DPAPI, tray and installer behaviour have not been exercised on physical Windows
+  hardware yet.
 
 ## Security requirements
 
@@ -97,21 +106,28 @@ development headers are needed (pure-Rust `x11rb`). See `BUILD.md`.
 ## Packaging and release
 
 - `packaging/linux/*.sh` build `.deb`, `.rpm`, AppImage; `packaging/windows/*`
-  build a portable zip and an Inno Setup installer. **These scripts have not
-  been executed yet** — verify them on real machines before shipping and then
-  update `INSTALLATION.md`.
-- CI (`.github/workflows/ci.yml`) runs fmt check, clippy `-D warnings`, tests
-  under Xvfb, `.deb`/AppImage builds on Linux, and build/tests/portable ZIP/
-  Inno Setup on Windows.
+  build a portable zip and an Inno Setup installer. The `.deb` was built,
+  inspected, extracted and smoke-tested locally; AppImage, RPM, portable ZIP and
+  Inno Setup installer are built by CI as artifacts. Installers are unsigned.
+- CI (`.github/workflows/ci.yml`) has separate jobs: `linux-checks` (fmt, clippy
+  `-D warnings`, build, Xvfb tests), `linux-packages` (release build, DEB/AppImage/
+  RPM + `lrd-linux-x64` artifact), `windows-checks` (fmt, clippy, build, tests),
+  `windows-packages` (release build, portable ZIP, Inno Setup + `lrd-windows-x64`
+  artifact) and `dependency-audit` (`cargo audit`).
+- Licensing: `lrd-gui` + combined `lrd-desktop` are GPL-3.0-only (`LICENSE`);
+  core crates and `lrd`/`lrdd` are MIT (`LICENSE-MIT`); see
+  `THIRD_PARTY_LICENSES.md` and `crates/lrd-gui/fonts/OFL.txt`. Do not claim the
+  whole tree is MIT.
 - Git: work on a feature branch, commit logically, never commit `target/`,
-  secrets or config files. Push via the connected repository tooling.
+  secrets, config files or temporary deploy keys.
 
 ## Current gaps to pick up next (0.2.0)
 
 1. Real hardware verification of X11 capture/input/clipboard and Windows
-   capture/input; two-machine LAN and reconnect tests.
+   capture/input/DPAPI/tray; two-machine LAN and reconnect tests.
 2. Wayland portal + PipeWire backend, audio streaming, H.264 hardware codecs,
-   Linux Secret Service keyring, hotkey/notification settings.
-3. Installer/package scripts executed on real Windows 10/11, Mint, Ubuntu
-   (`.deb` built and smoke-tested in the development environment only).
-4. Signed release artifacts and a recorded `cargo audit` run.
+   Linux Secret Service keyring, hotkey/notification/log-management UI.
+3. AppImage/RPM/Windows installer install/uninstall runs on clean VMs and real
+   Windows 10/11, Mint and Ubuntu machines (`.deb` extraction smoke test only here).
+4. File-transfer cancellation, signed release artifacts, hardware video codecs,
+   long-session soak/benchmark runs.

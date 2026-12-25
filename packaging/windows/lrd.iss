@@ -22,8 +22,9 @@ DefaultDirName={autopf}\LRD
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-OutputDir=out
+OutputDir=..\out
 OutputBaseFilename=LRD-Setup-{#MyAppVersion}
+LicenseFile=..\..\LICENSE
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -40,6 +41,10 @@ Source: "..\..\README.md";                      DestDir: "{app}"; Flags: ignorev
 Source: "..\..\USER_GUIDE.md";                  DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\INSTALLATION.md";                DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\TROUBLESHOOTING.md";             DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE";                       DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE-MIT";                   DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\THIRD_PARTY_LICENSES.md";       DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\crates\lrd-gui\fonts\OFL.txt"; DestDir: "{app}"; DestName: "OFL-Vazirmatn.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Local Remote Desktop"; Filename: "{app}\{#MyAppExeName}"

@@ -730,6 +730,7 @@ impl Reassembler {
         let payload = &datagram[VIDEO_HEADER_LEN..];
         if hdr.chunk_count == 0
             || hdr.chunk_index >= hdr.chunk_count
+            || payload.len() > MAX_CHUNK_PAYLOAD
             || hdr.chunk_count as usize * MAX_CHUNK_PAYLOAD > MAX_FRAME_BYTES
             || hdr.width > MAX_FRAME_DIMENSION
             || hdr.height > MAX_FRAME_DIMENSION
@@ -948,6 +949,70 @@ mod tests {
         let mut d2 = hdr2.encode().to_vec();
         d2.extend_from_slice(&[1]);
         assert!(r.push(&d2).is_none());
+    }
+
+    #[test]
+    fn reassembler_rejects_oversized_chunk_payload() {
+        let hdr = VideoChunkHeader {
+            codec: Codec::Mjpeg,
+            monitor_id: 0,
+            width: 10,
+            height: 10,
+            frame_id: 1,
+            chunk_index: 0,
+            chunk_count: 1,
+            timestamp_us: 0,
+            keyframe: true,
+        };
+        let mut d = hdr.encode().to_vec();
+        d.extend(std::iter::repeat_n(0xABu8, MAX_CHUNK_PAYLOAD + 1));
+        let mut r = Reassembler::new();
+        assert!(r.push(&d).is_none());
+        assert_eq!(r.chunks_dropped, 1);
+    }
+
+    #[test]
+    fn parsers_reject_malformed_input_without_panicking() {
+        // Deterministic pseudo-random corpus: malformed control messages and
+        // datagrams must return errors/None, never panic or allocate wildly.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut reassembler = Reassembler::new();
+        for len in 0..512usize {
+            let mut bytes = vec![0u8; len];
+            for b in &mut bytes {
+                *b = next() as u8;
+            }
+            let _ = ControlMessage::decode(&bytes);
+            let _ = VideoChunkHeader::decode(&bytes);
+            let _ = reassembler.push(&bytes);
+            let _ = parse_addr(&String::from_utf8_lossy(&bytes));
+        }
+        // Oversized control line is not a valid JSON message.
+        let huge = vec![b' '; MAX_CONTROL_LINE + 1];
+        assert!(ControlMessage::decode(&huge).is_err());
+        // Truncated header is rejected.
+        assert!(VideoChunkHeader::decode(&[MEDIA_VIDEO]).is_none());
+        // Non-media kind byte is rejected.
+        let mut hdr = VideoChunkHeader {
+            codec: Codec::Mjpeg,
+            monitor_id: 0,
+            width: 1,
+            height: 1,
+            frame_id: 0,
+            chunk_index: 0,
+            chunk_count: 1,
+            timestamp_us: 0,
+            keyframe: false,
+        }
+        .encode();
+        hdr[0] = MEDIA_AUDIO;
+        assert!(VideoChunkHeader::decode(&hdr).is_none());
     }
 
     #[test]

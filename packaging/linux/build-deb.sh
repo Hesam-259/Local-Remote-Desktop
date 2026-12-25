@@ -60,7 +60,9 @@ WantedBy=graphical-session.target
 EOF
 
 install -m 0644 README.md USER_GUIDE.md INSTALLATION.md TROUBLESHOOTING.md SECURITY.md \
-  "$STAGE/usr/share/doc/lrd/"
+  LICENSE LICENSE-MIT THIRD_PARTY_LICENSES.md "$STAGE/usr/share/doc/lrd/"
+install -m 0644 packaging/linux/copyright "$STAGE/usr/share/doc/lrd/copyright"
+install -m 0644 crates/lrd-gui/fonts/OFL.txt "$STAGE/usr/share/doc/lrd/OFL-Vazirmatn.txt"
 
 SIZE="$(du -sk "$STAGE/usr" | cut -f1)"
 cat > "$STAGE/DEBIAN/control" <<EOF

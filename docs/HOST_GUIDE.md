@@ -31,7 +31,9 @@ operations return `permission_denied` and are logged.
 
 - Give **view** only to observers.
 - **control** allows input injection. Grant it only to devices you trust.
-- **files** allows uploads to the receive folder and download of requested files.
+- **files** allows uploads to the receive folder and download of requested files;
+  one transfer at a time per session (`transfer_in_progress` for a second offer),
+  no cancel/resume in 0.2.0.
 - **system** allows actions such as locking the remote workstation where supported.
 - **audio** exists in the protocol but audio streaming is not implemented in 0.2.0.
 
@@ -49,14 +51,16 @@ operations return `permission_denied` and are logged.
 The Host page and Diagnostics show recent security events. The audit log records
 authentication results, approvals/rejections, blocks/revocations, session starts/ends
 and file transfers. It never records passwords, private keys, clipboard contents or
-file contents. The log is rotated to a bounded size.
+file contents. The log is rotated to a bounded size. Search/filter/export/clear UI is
+not implemented in 0.2.0; use `lrd logs` to view events from the CLI.
 
 ## 6. Linux hosting notes
 
 - Use an **X11/Xorg** session for screen capture and input. The native backend uses
   XShm/GetImage, XTest and RandR and enumerates monitors.
 - On Wayland the application reports that native capture is not implemented and does
-  not bypass the compositor's security boundary.
+  not bypass the compositor's security boundary or use XWayland as a hidden capture
+  path. XDG Desktop Portal + PipeWire is not implemented in 0.2.0.
 - Install the `.deb` for desktop entry, icons and the optional user service example
   `lrd-host.service` (`systemctl --user enable --now lrd-host.service`). Do not enable
   the service and the GUI host at the same time on the same port.

@@ -2893,6 +2893,23 @@ fn wire_callbacks(app: &Rc<AppInner>, ui: &AppWindow) {
     }
 }
 
+/// Stop background work, save configuration and leave the event loop.
+fn request_quit(app: &Rc<AppInner>) {
+    if app.quitting.replace(true) {
+        return;
+    }
+    let _ = app.cfg.lock().unwrap().save(&app.paths.config_file());
+    let tx = app.session_cmd.borrow_mut().take();
+    if let Some(tx) = tx {
+        let _ = tx.send(SessionCmd::Disconnect);
+    }
+    let tx = app.host_stop.borrow_mut().take();
+    if let Some(tx) = tx {
+        let _ = tx.send(());
+    }
+    let _ = slint::quit_event_loop();
+}
+
 fn show_window(app: &Rc<AppInner>) {
     if let Some(ui) = app.ui() {
         let _ = ui.show();
@@ -3093,17 +3110,7 @@ fn main() {
                     let w = weak.clone();
                     tray.on_quit_app(move || {
                         if let Some(a) = w.upgrade() {
-                            if a.quitting.replace(true) {
-                                return;
-                            }
-                            let tx = a.session_cmd.borrow_mut().take();
-                            if let Some(tx) = tx {
-                                let _ = tx.send(SessionCmd::Disconnect);
-                            }
-                            if let Some(tx) = a.host_stop.borrow_mut().take() {
-                                let _ = tx.send(());
-                            }
-                            let _ = slint::quit_event_loop();
+                            request_quit(&a);
                         }
                     });
                 }
@@ -3116,9 +3123,9 @@ fn main() {
         }
     }
 
-    // Closing the window hides it; Quit in the tray (or the scenario driver)
-    // ends the process. Without a tray the window close hides too, and the
-    // application exits when the event loop stops.
+    // Closing the window hides it to the tray when a tray exists. Without a
+    // tray (or in automated scenarios) closing ends the application, so the
+    // process can never stay alive with no visible window and no way to quit.
     {
         let w = Rc::downgrade(&app);
         ui.window().on_close_requested(move || {
@@ -3126,6 +3133,7 @@ fn main() {
                 if a.tray.borrow().is_some() && a.args.scenario.is_none() {
                     return slint::CloseRequestResponse::HideWindow;
                 }
+                request_quit(&a);
             }
             slint::CloseRequestResponse::HideWindow
         });
@@ -3230,7 +3238,7 @@ fn main() {
         std::mem::forget(timer);
     }
 
-    if app.args.start_minimized && app.args.scenario.is_none() {
+    if app.args.start_minimized && app.args.scenario.is_none() && app.tray.borrow().is_some() {
         let _ = ui.hide();
     }
     let result = ui.run();

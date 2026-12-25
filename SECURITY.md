@@ -117,9 +117,9 @@ audio, recording, display, system.
 - No explicit "hide clipboard contents" toggle beyond revoking the permission.
 - No session-level re-authentication after reconnect (a new handshake is
   required, which is safe, but means no resume).
-- Identity key is not hardware-backed or DPAPI-protected yet.
+- Identity key is not hardware-backed; Windows uses DPAPI, Linux uses a mode-0600 file (no Secret Service/keyring).
 - No automatic trust expiry by default (`expires_at` is optional).
-- Dependency audit (`cargo audit`) has not been run in this environment.
+- `cargo audit` reports 8 warnings for unmaintained/yanked transitive crates in Slint's font/tray/CLI stack; there is no fixed upgrade. The audit report is kept clean of vulnerabilities.
 
 
 ## 0.2.0 security review update (2026-12-24)
@@ -142,7 +142,51 @@ Findings and changes:
 - **Evaluated** the requested security test areas: unauthorized access, invalid
   credentials, spoofed identity, permission escalation, path traversal, malformed
   messages, rate limiting, blocked devices and session termination are covered by
-  the unit/loopback tests (75 tests pass). Windows hard cases (UAC secure desktop,
-  UIPI, service session isolation) are documented limitations, not bypassed.
-- **Not done**: no professional penetration test was performed; no `cargo audit`
-  run was recorded; OS keyring and signed releases are still open.
+  the unit/loopback tests (80 tests pass as of the final 0.2.0 hardening). Windows
+  hard cases (UAC secure desktop, UIPI, service session isolation) are documented
+  limitations, not bypassed.
+- **Not done**: no professional penetration test was performed; OS keyring and
+  signed releases are still open. (The dependency audit and Windows build fixes were
+  completed in the final 0.2.0 hardening; see the 2026-12-25 update below.)
+
+## Final 0.2.0 hardening update (2026-12-25)
+
+Changes reviewed and made:
+- **Control channel memory bounds:** the controller's handshake `read_msg` now
+  enforces `MAX_CONTROL_LINE` (256 KiB) just like the host, and protocol errors are
+  preserved instead of being reported as a closed connection. Test:
+  `oversized_server_control_line_is_rejected`.
+- **Frame reassembly:** `Reassembler::push` rejects chunks above
+  `MAX_CHUNK_PAYLOAD` (1100 bytes) before allocating. Tests:
+  `reassembler_rejects_oversized_chunk_payload` and a deterministic malformed-input
+  parser corpus (`parsers_reject_malformed_input_without_panicking`).
+- **File transfer serialization:** an upload and a download can no longer be in
+  progress at the same time on one session (their unidirectional streams could be
+  paired with the wrong file). A second offer is rejected with
+  `transfer_in_progress`; the busy flag is released once the data stream is paired.
+  Test: `concurrent_file_offers_are_serialized`.
+- **Partial download cleanup:** a dropped download receiver removes its `.part`
+  file. Test: `dropping_receiver_removes_partial_file`.
+- **GUI shutdown cleanup:** closing the main window without a tray now saves config,
+  disconnects, stops the host and quits the event loop cleanly instead of leaving
+  the process running with no window. `--start-minimized` only hides when a tray
+  icon exists.
+- **Windows build fixes:** `LocalFree` imported from `Win32::Foundation`,
+  `restrict_permissions` path corrected, unnecessary `unsafe` removed, `Default`
+  impls added, and a `as_chunks_mut::<4>()` rewrite for Windows clippy. Windows fmt,
+  clippy, build and tests run on `windows-latest` in CI.
+- **Dependency security:** `ed25519-dalek` upgraded 2.2.0 → 3.0.0 and
+  `curve25519-dalek` 4.1.3 → 5.1.0, removing RUSTSEC-2026-0620 (AVX-512 backend
+  arithmetic bug; the old version was only affected on nightly with AVX-512, but
+  the upgrade removes the advisory). `cargo audit` now reports **0 vulnerabilities**
+  and 8 unmaintained/yanked warnings for transitive Slint-stack crates
+  (`bincode`, `chrono`, `pin-utils`, `ttf-parser`, `zbus_names`, `zvariant`,
+  `zvariant_derive`, `owned_ttf_parser`); these are documented exceptions with no
+  fixed upstream release and are not used in crypto/networking/file paths.
+- **Licensing:** root `LICENSE` (GPL-3.0-only full text) now exists; `LICENSE-MIT`
+  contains the MIT text for core crates; `THIRD_PARTY_LICENSES.md` lists 627
+  non-workspace packages; packages bundle the texts and the Vazirmatn OFL notice.
+- **Not changed:** no extra AES-GCM layer was added; QUIC/TLS 1.3 already provides
+  transport encryption and integrity. Windows hardware-specific behaviour, audio,
+  Wayland, keyring and codecs remain unimplemented/unverified as stated in
+  `docs/PLATFORM_LIMITS.md`. No professional penetration test was performed.

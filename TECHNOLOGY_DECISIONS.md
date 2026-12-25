@@ -56,8 +56,11 @@ key. mDNS interop is not provided; a future version can add it alongside.
 
 - Password hashing: **Argon2id** via `argon2` 0.5, PHC string storage
   (19 MiB, t=2, p=1). Alternatives bcrypt/scrypt/PBKDF2 are weaker or older.
-- Device identity: **Ed25519** (`ed25519-dalek` 2, `rcgen` 0.13). The same key
-  signs the TLS certificate; device ID = SHA-256(SPKI DER).
+- Device identity: **Ed25519** (`ed25519-dalek` 3 with `curve25519-dalek` 5.1,
+  `rcgen` 0.13). The same key signs the TLS certificate; device ID = SHA-256(SPKI DER).
+  The 3.x upgrade was done to remove RUSTSEC-2026-0620 (AVX-512 backend bug present
+  in `curve25519-dalek` 4.1.3); the signing key is a 32-byte seed passed to
+  `SigningKey::from_bytes`, so the API stayed source-compatible.
 - Pairing code: six digits derived from the two device IDs. It is a human
   comparison code on top of TLS-authenticated identities, not a secret.
 - Certificate trust: pinned device ID; first contact uses TOFU (recorded in
@@ -80,14 +83,16 @@ Alternatives: H.264 via `openh264`, `rav1e`/`dav1d`, hardware codecs.
 - **Linux X11**: `x11rb` with default features disabled (pure-Rust protocol, no
   `libxcb` at build time). XShm for capture with `GetImage` fallback; XTest for
   input; RandR `GetMonitors` for monitors.
-- **Linux Wayland**: the XDG Desktop Portal + PipeWire path is not implemented
-  in 0.1.0. It is detected and reported with a clear error; the program does
-  not attempt to bypass compositor restrictions.
+- **Linux Wayland**: the XDG Desktop Portal + PipeWire path is not implemented in
+  0.2.0 either. It is detected and reported with a clear error; the program does
+  not attempt to bypass compositor restrictions or use XWayland as a hidden capture
+  path. Exact blockers are listed in `docs/PLATFORM_LIMITS.md`.
 - **Windows**: GDI (`BitBlt` + `GetDIBits`) capture and `SendInput`/`SetCursorPos`
   input via `windows-sys` 0.59. GDI works on every Windows 10/11 machine without
   a dedicated GPU and without COM setup; DXGI Desktop Duplication / Windows
   Graphics Capture would add GPU-only paths and COM complexity and can be added
-  as optimized backends later. All code type-checks with the MSVC target.
+  as optimized backends later. All code builds, passes clippy and tests on the
+  Windows CI runner; real desktop capture is still unverified on hardware.
 
 ## Platform sandboxing
 
@@ -97,8 +102,21 @@ tests and `--synthetic` diagnostics and is labelled as such.
 ## Configuration and secrets
 
 Single JSON config file, atomic writes, corrupt file moved aside. Identity file
-is 32 raw bytes with mode 0600 on Unix. OS keyring (Secret Service) and Windows
-DPAPI are not used yet; this is documented as a limitation.
+is 32 raw bytes with mode 0600 on Unix. Windows protects the seed with DPAPI
+(`DPAPI1` prefix, `CryptProtectData`/`CryptUnprotectData`). Linux Secret Service
+keyring is not used; the 0600 file is the documented fallback (no keyring client
+is in the dependency tree).
+
+## Licensing decision (final 0.2.0)
+
+- `lrd-gui` and the combined `lrd-desktop` binary: **GPL-3.0-only**, using Slint
+  1.18.1 under its GPL-3.0-only option. Full text in root `LICENSE`.
+- Core crates and `lrd`/`lrdd`: **MIT** (`LICENSE-MIT`).
+- Third-party crates: listed with declared identifiers in `THIRD_PARTY_LICENSES.md`
+  (627 non-workspace packages). All selected alternatives are GPL-3.0-compatible.
+- Fonts: Vazirmatn under SIL OFL 1.1 (`crates/lrd-gui/fonts/OFL.txt`).
+- Reason: keep the project free/open source without a commercial Slint license and
+  without falsely claiming the whole tree is MIT.
 
 ## What was rejected
 

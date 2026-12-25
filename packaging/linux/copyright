@@ -1,0 +1,15 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Local Remote Desktop (LRD)
+Source: https://github.com/Hesam-259/Local-Remote-Desktop
+Files: *
+Copyright: 2026 LRD project contributors
+License: GPL-3.0-only
+ The combined graphical application (lrd-desktop, from crates/lrd-gui) is
+ licensed under GPL-3.0-only. The full text is in /usr/share/doc/lrd/LICENSE.
+Comment:
+ The library crates lrd-proto, lrd-crypto, lrd-codec, lrd-platform, lrd-net
+ and lrd-core and the lrd and lrdd binaries are licensed under MIT; the full
+ text is in /usr/share/doc/lrd/LICENSE-MIT. The lrd-gui crate uses Slint
+ under its GPL-3.0-only option. Third-party dependency licenses are listed in
+ /usr/share/doc/lrd/THIRD_PARTY_LICENSES.md. The bundled Vazirmatn fonts are
+ under the SIL Open Font License 1.1 (crates/lrd-gui/fonts/OFL.txt).

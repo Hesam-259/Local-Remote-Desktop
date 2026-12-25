@@ -1,5 +1,14 @@
 # Audit of the 0.1.0 core (before the desktop application work)
 
+> **Historical document.** This is the audit of the 0.1.0 core (commit `14931a3`)
+> as it was found on 2026-12-23. Statements below such as "the repository is
+> private", "work is not on `main`", "54 tests", "no GUI", "no DPAPI", "no
+> clipboard", "no reconnection" and "no LICENSE" describe that historical state
+> and are **no longer current**. Current state is documented in `README.md`,
+> `TESTING.md`, `SECURITY.md`, `docs/PLATFORM_LIMITS.md`, `docs/PACKAGING.md` and
+> the completion sections at the end of this file. Section 9 records 0.2.0 status;
+> section 10 records the final 0.2.0 hardening (2026-12-25).
+
 Date: 2026-12-23. This audit reviews commit `14931a3` as found on branch
 `freebuff/a365cbe7698f94fd829d341a` of `Hesam-259/Local-Remote-Desktop`.
 It was written after inspecting the source, tests, docs, CI and packaging
@@ -149,14 +158,15 @@ files, running the test suite, and querying the remote through the GitHub API.
 
 ## 8. Licensing note
 
-Slint 1.19 is offered under GPL-3.0-only, a royalty-free license, or a
+Slint 1.18.1 is offered under GPL-3.0-only, a royalty-free license, or a
 commercial license. To keep distribution simple and free, the application
-crate and combined binary are released under **GPL-3.0-only**; see `LICENSE`
-and `TECHNOLOGY_DECISIONS.md`. The core crates remain available under their
-original MIT terms where they are used on their own.
+crate and combined binary are released under **GPL-3.0-only**; the full text is
+now in the root `LICENSE`, and the summary is in `TECHNOLOGY_DECISIONS.md`. The
+core crates remain available under their original MIT terms (`LICENSE-MIT`) where
+they are used on their own.
 
 
-## 9. Completion status (2026-12-24, 0.2.0)
+## 9. Completion status (2026-12-24, 0.2.0) — historical snapshot
 
 Done in this iteration:
 - Slint GUI `lrd-desktop` integrated with real host/controller engines; all
@@ -175,3 +185,32 @@ Still open (unchanged reasons):
 - Real-hardware runtime verification on Windows and physical Linux desktops;
   real `.rpm`, AppImage, Windows installer builds and two-machine LAN tests.
 - No professional penetration test and no recorded `cargo audit` run.
+
+## 10. Final 0.2.0 hardening (2026-12-25)
+
+Verified and fixed in this phase:
+- **Windows CI failure fixed:** root causes were a wrong `LocalFree` import path
+  (`Win32::System::Memory` instead of `Win32::Foundation`), a missing
+  `crate::config::` path for `restrict_permissions`, an unnecessary `unsafe` block
+  and Windows-only clippy/`Default` issues. The workflow now has separate
+  `linux-checks`, `linux-packages`, `windows-checks`, `windows-packages` and
+  `dependency-audit` jobs; Windows fmt, clippy `-D warnings`, build, tests, portable
+  ZIP and Inno Setup installer all run on `windows-latest`.
+- **Licensing complete:** root `LICENSE` (GPL-3.0-only), `LICENSE-MIT` (MIT for the
+  core crates), `THIRD_PARTY_LICENSES.md` (627 packages, generated from
+  `cargo metadata`), `packaging/linux/copyright`; all packages bundle the texts.
+- **Dependency audit:** `cargo audit` reports 0 vulnerabilities and 8 documented
+  unmaintained/yanked warnings. `ed25519-dalek` 3.0.0 + `curve25519-dalek` 5.1.0
+  remove RUSTSEC-2026-0620.
+- **Hardening and tests:** bounded handshake reads and reassembler chunk payloads,
+  serialized file transfers, partial-file cleanup, clean GUI shutdown. The suite
+  now runs 80 tests locally (all passing) including parser malformed-input and
+  concurrent-transfer tests; CI runs them on Linux (Xvfb) and Windows.
+- **Packaging:** `.deb` rebuilt with license files and extracted-smoke-tested; CI
+  builds AppImage, RPM, Windows portable ZIP and Inno Setup installer as artifacts.
+
+Still not implemented / not verified (exact reasons in `docs/PLATFORM_LIMITS.md` and
+`TESTING.md`): audio, H.264/HEVC/AV1 and hardware codecs, native Wayland portal +
+PipeWire capture/input, Secret Service keyring, global hotkeys/notifications/log
+management UI, real Windows/Linux hardware runtime checks, two-machine LAN tests,
+clean-VM installer runs, signed artifacts, and a professional penetration test.

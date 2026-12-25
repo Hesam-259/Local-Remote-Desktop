@@ -8,7 +8,7 @@
 
 use lrd_core::auth::{ApprovalRequest, Approver, RateLimiter};
 use lrd_core::client::{
-    connect, download_file, list_remote_files, send_file, ClientEvent, ClientSession,
+    connect, download_file, list_remote_files, send_file, ClientError, ClientEvent, ClientSession,
     ConnectParams, Recording,
 };
 use lrd_core::config::{unix_now, Config, Paths};
@@ -962,6 +962,111 @@ async fn discovery_finds_running_service() {
     assert_eq!(found.codecs, vec![Codec::Mjpeg]);
     // Discovery must not report this device itself.
     assert!(peers.iter().all(|p| p.device_id != own_id.device_id()));
+}
+
+/// A malicious or broken host that sends an unbounded control line must not
+/// grow controller memory; the handshake must fail with a protocol error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversized_server_control_line_is_rejected() {
+    use lrd_net::Endpoint;
+    let server_id = Identity::generate();
+    let server_ep = Endpoint::server(&server_id, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = server_ep.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Some(incoming) = server_ep.endpoint.accept().await {
+            if let Ok(conn) = incoming.await {
+                if let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                    let mut buf = [0u8; 4096];
+                    let _ = recv.read(&mut buf).await;
+                    let big = vec![b' '; lrd_proto::MAX_CONTROL_LINE + 16 * 1024];
+                    let _ = send.write_all(&big).await;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    conn.close(0u32.into(), b"test");
+                }
+            }
+        }
+    });
+    let client_id = Identity::generate();
+    let params = client_params(&client_id, addr, AuthRequest::Approval, Permissions::VIEW);
+    let err = connect(params)
+        .await
+        .err()
+        .expect("oversized server control line must fail");
+    assert!(
+        matches!(err, ClientError::Protocol(ref m) if m.contains("too large")),
+        "unexpected error: {err}"
+    );
+}
+
+/// Only one file transfer may run at a time per session. A second offer while
+/// the first stream is still pending must be rejected, so unidirectional
+/// streams can never be paired with the wrong file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_file_offers_are_serialized() {
+    let host = start_host("fileserial", |_| {}, Arc::new(lrd_core::auth::AllowAll)).await;
+    let controller = Identity::generate();
+    let mut session = connect(client_params(
+        &controller,
+        host.addr,
+        AuthRequest::Approval,
+        Permissions::REMOTE_CONTROL.union(Permissions::FILE_TRANSFER),
+    ))
+    .await
+    .expect("connect");
+    let sha = "0".repeat(64);
+    session
+        .send(&ControlMessage::FileOffer {
+            transfer_id: 1,
+            name: "one.bin".into(),
+            size: 3,
+            offset: 0,
+            sha256: sha.clone(),
+        })
+        .await
+        .unwrap();
+    let mut accepted = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(Some(ClientEvent::Message(ControlMessage::FileAccept {
+            transfer_id: 1,
+            ..
+        })))) = tokio::time::timeout_at(deadline, session.next_event()).await
+        {
+            accepted = true;
+            break;
+        }
+    }
+    assert!(accepted, "first file offer should be accepted");
+
+    session
+        .send(&ControlMessage::FileOffer {
+            transfer_id: 2,
+            name: "two.bin".into(),
+            size: 3,
+            offset: 0,
+            sha256: sha,
+        })
+        .await
+        .unwrap();
+    let mut rejected_reason = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline, session.next_event()).await {
+            Ok(Ok(Some(ClientEvent::Message(ControlMessage::FileReject {
+                transfer_id: 2,
+                reason,
+            })))) => {
+                rejected_reason = Some(reason);
+                break;
+            }
+            Ok(Ok(Some(_))) => continue,
+            _ => break,
+        }
+    }
+    assert_eq!(rejected_reason.as_deref(), Some("transfer_in_progress"));
+    session.end_session(None).await.unwrap();
+    drop(session);
+    host.stop().await;
 }
 
 #[test]

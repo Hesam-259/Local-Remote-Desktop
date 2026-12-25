@@ -38,7 +38,7 @@ active **Session** viewer. English and Persian (RTL) are supported.
    - **Trusted device** — used automatically when the device is already trusted.
 3. Choose the requested permissions (view only, control, clipboard, files, audio,
    recording, system). The host caps permissions according to policy.
-4. The connection shows progress and can be cancelled. On success the **Session** view
+4. The connection shows progress; there is no cancel button during connection setup. On success the **Session** view
    opens. If the connection drops (not a deliberate disconnect and not an auth failure),
    the GUI retries with bounded backoff (1, 2, 4, 8, 16 s; maximum 5 attempts) and shows
    the status.
@@ -82,7 +82,9 @@ The Session view opens when a connection succeeds. It includes:
   recording, session info, reconnect and disconnect.
 - **Clipboard**: sends the local clipboard to the host and fetches the remote clipboard.
 - **Files**: pick a local file to upload, or type/select a remote file and choose a
-  local destination folder to download. Progress is shown; transfers can be cancelled.
+  local destination folder to download. Progress is shown. One transfer runs at a
+  time per session; starting another while one is active returns
+  `transfer_in_progress`. Transfers cannot be cancelled once started in 0.2.0.
 - **Chat**: send and receive text messages with the host user.
 - **Recording**: start/stop recording of received frames to an `.mjpeg` file.
 - **Session info** shows FPS, bitrate, RTT, dropped frames, resolution and the codec
@@ -134,7 +136,8 @@ dialogs, forms and navigation mirror correctly, and numbers/IDs remain readable.
 When a tray is available, closing the window hides it to the tray. The tray menu has
 **Open**, **Start/Stop hosting**, current connection status, **Settings** and **Quit**.
 If no tray is available (or `--no-tray` is passed), the application logs a message and
-keeps running without a tray icon.
+keeps running without a tray icon, and closing the window quits the application
+cleanly (saves config, disconnects the controller, stops the host).
 
 ## Diagnostics
 

@@ -81,14 +81,22 @@
 - History/security log: JSON Lines in the data directory.
 - Recording: concatenated JPEG frames (`.mjpeg`).
 
-## Design limits (intentional for 0.1.0)
+## Design limits
 
 - One control stream per session; input is reliable, media is unreliable
-  (dropped on congestion).
-- MJPEG keyframe-only: no inter-frame prediction, no H.264.
+  (dropped on congestion). Control lines are capped at 256 KiB on both sides;
+  reassembled chunks are capped at 1100 payload bytes.
+- MJPEG keyframe-only: no inter-frame prediction, no H.264/HEVC/AV1, no hardware
+  encode/decode.
 - One monitor per session; switching is supported, simultaneous multi-monitor
   streaming is not.
-- No controller-side reconnection logic yet.
+- Controller-side automatic reconnection exists in 0.2.0 (bounded backoff in
+  `lrd-core::reconnect`, used by the GUI); the CLI still exits on network loss.
+- One file transfer (upload or download) at a time per session; a second offer is
+  rejected with `transfer_in_progress`. Cancellation and resume are not implemented.
+- Audio is not implemented (permission bit/protocol enum exist only); Wayland
+  portal/PipeWire capture/input is not implemented; Linux keyring is not implemented;
+  see `docs/PLATFORM_LIMITS.md` for exact blockers.
 
 
 ## 0.2.0 update: graphical application layer
@@ -110,4 +118,7 @@ The GUI calls the same `run_host`/`connect` engines as the CLI. Host approval
 uses a channel (`Approver` implementation in the GUI); host events are sent to
 the UI through a typed event sink. The controller runs in a background Tokio
 task and streams UI messages over an mpsc channel so the Slint event loop never
-blocks on network or file operations. See `BUILD.md` for layout/RTL notes.
+blocks on network or file operations. Window close/tray shutdown goes through
+`request_quit` in `crates/lrd-gui/src/main.rs` (saves config, disconnects, stops the
+host, exits the event loop). RTL rows use per-child `layout-order` in Slint; see
+`TECHNOLOGY_DECISIONS.md`.

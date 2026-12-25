@@ -16,20 +16,20 @@ for the exact list of tested and untested paths.
 
 | Area | State in 0.2.0 |
 |---|---|
-| Graphical application `lrd-desktop` (Slint, software renderer) | Implemented; smoke, controller and tour scenarios executed under X11 (Xephyr/Xvfb) |
+| Graphical application `lrd-desktop` (Slint, software renderer) | Implemented; smoke scenario executed under X11 (Xephyr/Xvfb); CI runs fmt, clippy, build and tests on Linux and Windows |
 | Dashboard, device discovery list, trusted/favorite/recent devices, manual IP connect | Implemented; wired to the real backend |
 | Connection workflow: approval prompt, password, 6-digit pairing, trusted device, unattended access | Implemented and exercised in real host/controller sessions |
 | Remote viewer: live frames, mouse/keyboard input, fullscreen, scaling, monitor selection, quality/FPS controls, clipboard, file transfer, chat, recording, reconnect/disconnect, session metrics | Implemented in the GUI and connected to the real session backend |
 | Host control screen: enable/disable hosting, incoming approval dialog, trust/block/revoke, permissions, unattended settings, security log, active sessions | Implemented |
-| Settings: device name, language (English/Persian RTL), theme (dark/light/system), network port, security/password/permissions/clipboard/files, streaming (FPS/quality/bitrate), audio notice, diagnostics, startup, About | Implemented; changes persist to the config file. Hotkeys and notification settings from the design brief are not implemented. |
-| System tray: open, start/stop hosting, status, settings, quit | Implemented with Slint's tray API; falls back cleanly with `--no-tray` or when no tray exists |
-| File transfer (upload and download, multiple files one after another, progress, cancel, SHA-256, no overwrite, path sanitization, size limits) | Implemented; loopback integration tests for upload/reject; GUI download/upload handlers wired |
+| Settings: device name, language (English/Persian RTL), theme (dark/light/system), network port, security/password/permissions/clipboard/files, streaming (FPS/quality/bitrate), audio notice, diagnostics, startup, About | Implemented; changes persist to the config file. Global hotkeys, OS notifications and log-management UI are not implemented. |
+| System tray: open, start/stop hosting, status, settings, quit | Implemented with Slint's tray API; with `--no-tray` or no tray the window still works and closing it quits the application cleanly |
+| File transfer (upload and download, one transfer at a time, progress, SHA-256, no overwrite, path sanitization, size limits) | Implemented; loopback integration tests for upload/download/reject; transfers are not cancellable in 0.2.0; GUI upload/download handlers wired |
 | Automatic reconnect with bounded exponential backoff (5 attempts: 1,2,4,8,16 s) | Implemented in `lrd-core::reconnect` and used by the GUI controller; not after deliberate disconnect or auth failure |
 | Clipboard sync on Linux X11 | Implemented (`x11_clipboard.rs`, X11 selection protocol with a background thread); tested in-process on Xvfb/Xephyr |
-| Clipboard sync on Windows | Implemented with Win32 clipboard APIs; compiles on Windows, not run here |
-| Windows persistence: DPAPI-protected identity key, registry Run key | Implemented; compiles on Windows, not run here |
+| Clipboard sync on Windows | Implemented with Win32 clipboard APIs; built and unit-tested on the Windows CI runner, not run on a physical Windows desktop here |
+| Windows persistence: DPAPI-protected identity key, registry Run key | Implemented; built and tested on the Windows CI runner, not verified on a physical Windows machine here |
 | Linux persistence: identity file with mode 0600, XDG autostart entry | Implemented and exercised on Linux |
-| Screen capture / input: Linux X11 (XShm/GetImage, XTest, RandR), Windows (GDI BitBlt, SendInput, EnumDisplayMonitors) | Implemented; Linux X11 compiled; native capture was not exercised on a physical desktop in this environment (tests use the synthetic backend) |
+| Screen capture / input: Linux X11 (XShm/GetImage, XTest, RandR), Windows (GDI BitBlt, SendInput, EnumDisplayMonitors) | Implemented; X11 capture/input tested against Xephyr (virtual X11), not a physical monitor; Windows code built and tested on the CI runner, not exercised on a Windows desktop |
 | Video: MJPEG, fragmentation over QUIC datagrams, adaptive quality/scale/FPS, dropped-frame handling | Implemented and tested |
 | Audio streaming | **Not implemented.** The permission bit and config flag exist; there is no capture/playback pipeline and no working audio UI control. |
 | H.264 / HEVC / AV1, hardware encoders | **Not implemented.** Protocol enum values exist; negotiation only accepts MJPEG and reports unsupported codecs clearly. |
@@ -41,9 +41,9 @@ automation. The graphical application is the primary product.
 
 ## Install and run
 
-Packages and installers are produced by the scripts in `packaging/`. See
-[INSTALLATION.md](INSTALLATION.md) for exact steps on Linux Mint 22.3 Cinnamon, Ubuntu,
-Windows 10 and Windows 11.
+Packages and installers are produced by the scripts in `packaging/` (and built as
+GitHub Actions artifacts). See [INSTALLATION.md](INSTALLATION.md) for exact steps on
+Linux Mint 22.3 Cinnamon, Ubuntu, Windows 10 and Windows 11.
 
 - **Debian/Ubuntu/Mint**: `sudo apt install ./lrd_0.2.0_amd64.deb`, then start
   **Local Remote Desktop** from the menu (or run `lrd-desktop`).
@@ -74,12 +74,15 @@ Detailed instructions: [USER_GUIDE.md](USER_GUIDE.md),
 ```sh
 cargo build --release --workspace        # lrd-desktop, lrd, lrdd
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace                   # unit, loopback integration, GUI smoke if DISPLAY is set
-xvfb-run -a cargo test --workspace       # GUI smoke test on headless Linux
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features    # 80 tests; GUI smoke and X11 tests need DISPLAY
+xvfb-run -a cargo test --workspace --all-features   # headless Linux
+cargo audit                              # 0 vulnerabilities (see TESTING.md for warnings)
 packaging/linux/build-deb.sh             # .deb
 packaging/linux/build-appimage.sh        # AppImage
+packaging/linux/build-rpm.sh             # RPM (needs rpmbuild)
 packaging/windows/build-portable.ps1     # Windows portable ZIP
+iscc packaging/windows/lrd.iss           # Windows installer (Inno Setup 6)
 ```
 
 See [BUILD.md](BUILD.md), [TESTING.md](TESTING.md), [docs/PACKAGING.md](docs/PACKAGING.md)
@@ -99,15 +102,32 @@ Read [SECURITY.md](SECURITY.md) before exposing a host on an untrusted network.
 ## Known limitations
 
 - Audio streaming, H.264/hardware encoding, Wayland native capture/input, OS keyring
-  integration and cross-platform installers tested on real hardware are not complete.
-  See [docs/PLATFORM_LIMITS.md](docs/PLATFORM_LIMITS.md) and
-  [docs/AUDIT.md](docs/AUDIT.md) for the full audit trail.
+  integration and global hotkeys/notifications/log UI are not implemented; these are
+  not exposed as working controls. See [docs/PLATFORM_LIMITS.md](docs/PLATFORM_LIMITS.md).
 - Physical two-machine Windows/Linux runtime verification could not be performed in the
   development environment; CI compiles and tests Windows code but cannot test its
   interactive desktop capture. Manual steps are in [TESTING.md](TESTING.md).
 - Binaries and installers are unsigned.
-- The GUI crate is GPL-3.0-only (Slint's software renderer/winit stack); the other
-  crates are MIT as declared in the workspace. Review licensing before redistribution.
+- File transfers cannot be cancelled once started; only one transfer runs at a time.
+- Installers/packages (`.deb`, AppImage, RPM, portable ZIP, Inno Setup) are built by
+  CI as unsigned artifacts; installation was not exercised on a clean Windows VM or
+  physical Linux desktop in the development environment.
+
+## License
+
+This repository uses a split license structure:
+
+- `lrd-gui` and the combined `lrd-desktop` application: **GPL-3.0-only** — full text in
+  [`LICENSE`](LICENSE). This is required because Slint 1.18.1 is used under its
+  GPL-3.0-only option.
+- Core library crates and the `lrd`/`lrdd` binaries: **MIT** — full text in
+  [`LICENSE-MIT`](LICENSE-MIT).
+- Third-party dependencies and the bundled Vazirmatn fonts (SIL OFL 1.1): see
+  [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) and
+  `crates/lrd-gui/fonts/OFL.txt`.
+
+Linux packages include both license texts, the third-party license summary and the
+OFL notice. Do not redistribute the combined graphical application under MIT only.
 
 ## Documentation index
 

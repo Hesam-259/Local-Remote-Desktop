@@ -192,7 +192,7 @@ impl Capture for WindowsCapture {
                 return Err(PlatformError::Other("BitBlt/GetDIBits failed".into()));
             }
             // BGRA -> RGBA, force opaque alpha.
-            for px in buf.chunks_exact_mut(4) {
+            for px in buf.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
                 px[3] = 255;
             }
@@ -208,6 +208,12 @@ impl Capture for WindowsCapture {
 pub struct WindowsInput {
     held_keys: HashSet<u16>,
     held_buttons: HashSet<(MOUSE_EVENT_FLAGS, u32)>,
+}
+
+impl Default for WindowsInput {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl WindowsInput {
@@ -518,6 +524,12 @@ fn vk_for(key: Key) -> Option<u16> {
 
 pub struct WindowsClipboard;
 
+impl Default for WindowsClipboard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WindowsClipboard {
     pub fn new() -> Self {
         WindowsClipboard
@@ -588,18 +600,16 @@ impl Clipboard for WindowsClipboard {
 // Keep CloseHandle imported for future handle-based resources without warnings.
 #[allow(dead_code)]
 fn _unused(_: HANDLE) {
-    unsafe {
-        let _ = CloseHandle;
-    }
+    let _ = CloseHandle;
 }
 
 /// Encrypt a small secret (the device identity seed) for the current Windows
 /// user with DPAPI. Other users and other machines cannot decrypt it.
 pub fn protect_secret(plain: &[u8]) -> Result<Vec<u8>, PlatformError> {
+    use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
-    use windows_sys::Win32::System::Memory::LocalFree;
     let input = CRYPT_INTEGER_BLOB {
         cbData: plain.len() as u32,
         pbData: plain.as_ptr() as *mut u8,
@@ -634,10 +644,10 @@ pub fn protect_secret(plain: &[u8]) -> Result<Vec<u8>, PlatformError> {
 
 /// Decrypt a secret produced by [`protect_secret`].
 pub fn unprotect_secret(blob: &[u8]) -> Result<Vec<u8>, PlatformError> {
+    use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
-    use windows_sys::Win32::System::Memory::LocalFree;
     let input = CRYPT_INTEGER_BLOB {
         cbData: blob.len() as u32,
         pbData: blob.as_ptr() as *mut u8,

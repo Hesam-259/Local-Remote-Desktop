@@ -1,29 +1,53 @@
 # Testing
 
-## What was run and where
+This file reports the tests that were actually executed, their exact results,
+and what was **not** tested. Counts below come from the commands shown, not from
+an expected number.
 
-All automated tests ran on Linux (Ubuntu 24.04 user space, gVisor cloud
-sandbox, 2 vCPU, no display server, no second physical machine) on 2026-12-23.
+## Environment of the recorded local run
 
-```bash
-cargo test --workspace
-```
+- Date: 2026-12-25.
+- Machine: Linux user space (Ubuntu 24.04), 2 vCPU, no GPU, no second physical
+  computer, no audio hardware, no Wayland session, no Windows machine.
+- Display server: **Xephyr** virtual X11 display (`:99`) on top of the local
+  X.Org server. Screen capture/input tests therefore use a virtual X11 server,
+  not a physical monitor.
+- GUI and host/controller sessions use the synthetic capture backend and
+  loopback networking. They do not prove real LAN or real hardware capture.
+- Rust: `rustc 1.100.0` (local). CI uses current stable on `ubuntu-22.04` and
+  `windows-latest`.
 
-Result: **54 tests passed, 0 failed, 0 ignored.**
+## Commands run and results
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all -- --check` | pass (exit 0) |
+| `cargo clippy --offline --workspace --all-targets --all-features -- -D warnings` | pass (exit 0, no warnings) |
+| `DISPLAY=:99 cargo test --offline --workspace --all-features` | **80 passed, 0 failed, 0 ignored** across 12 test targets + 6 doc-test targets (0 doc tests) |
+| `cargo build --release --workspace` | pass (exit 0) |
+| `cargo audit` (cargo-audit 0.23.0, RustSec database loaded 2026-12-25) | **0 vulnerabilities**, 8 warnings (see below) |
+| `LRD_SKIP_BUILD=1 ./packaging/linux/build-deb.sh` | pass; `.deb` inspected with `dpkg-deb -I/-c`, extracted, `lrd-desktop --version` and `--scenario smoke` (`SMOKE_OK`) run from the extracted tree |
+| `cargo test --workspace --all-features` on GitHub Actions `windows-latest` | run on CI; see the GitHub Actions run for the current result |
+| `cargo test --workspace --all-features` under `xvfb-run` on GitHub Actions `ubuntu-22.04` | run on CI; see the GitHub Actions run for the current result |
+
+### Test count by target (80 total)
 
 | Crate / suite | Tests | Type | Result |
 |---|---|---|---|
-| `lrd-proto` unit | 6 | unit: permissions, JSON messages, input events, fragmentation/reassembly (incl. out-of-order and dropping), address parsing | pass |
-| `lrd-crypto` unit | 4 | unit: identity determinism/signatures, certificate binding, Argon2id hash/verify, pairing code | pass |
-| `lrd-codec` unit | 5 | unit: MJPEG round trip (real JPEG markers + error bound), garbage input, negotiation, box downscale, frame differ | pass |
-| `lrd-platform` unit | 0 | only the synthetic backend helper code is compiled; no unit tests in this crate | — |
-| `lrd-net` unit | 3 | unit: discovery packet sign/verify, tamper rejection, registry | pass |
-| `lrd-core` unit | 21 | unit: config save/load/corrupt backup/permissions, trust/block/revoke, TOFU, auth decisions (approval, password, pairing, unattended, rate limit), file sanitization/destination/receiver checksum, history/log, i18n completeness, secrets file permissions, text mapping | pass |
-| `lrd-core` integration (`crates/lrd-core/tests/integration.rs`) | 12 | **loopback integration**: real QUIC/TLS 1.3 host + controller, synthetic capture backend | pass |
-| `lrd` integration (`crates/lrd/tests/cli.rs`) | 3 | binary-level: `lrd status` identity persistence, password set/status/clear (hash only, no plaintext), trust add/list/block/unblock/remove | pass |
+| `lrd-proto` unit | 9 | permissions, JSON control messages, input events, fragmentation/reassembly (out-of-order, outdated frames), oversized header/payload rejection, deterministic malformed-input corpus, address parsing | pass |
+| `lrd-crypto` unit | 4 | identity determinism/signatures, certificate binding and malformed certificate rejection, Argon2id hash/verify, pairing code | pass |
+| `lrd-codec` unit | 5 | MJPEG round trip (real JPEG markers + error bound), garbage input, negotiation, box downscale, frame differ | pass |
+| `lrd-net` unit | 3 | discovery packet sign/verify, tamper rejection, registry expiry | pass |
+| `lrd-platform` unit | 1 | synthetic backend helper | pass |
+| `lrd-platform` X11 integration (`tests/x11.rs`) | 2 | real X11 code paths against Xephyr: XShm/GetImage capture, XTest input, RandR monitors, clipboard; skipped when `DISPLAY` is unset | pass with Xephyr |
+| `lrd-core` unit | 25 | config save/load/corrupt backup/permissions, trust/block/revoke, TOFU, auth decisions (approval, password, pairing, unattended, rate limit), file name sanitization/destination/checksum/partial-file cleanup, history/log, i18n completeness, secrets file permissions, text mapping, reconnect policy | pass |
+| `lrd-core` integration (`crates/lrd-core/tests/integration.rs`) | 17 | **loopback QUIC/TLS 1.3** host + controller with synthetic capture; see list below | pass |
+| `lrd` integration (`crates/lrd/tests/cli.rs`) | 3 | binary-level: `lrd status` identity persistence, password set/status/clear (hash only), trust add/list/block/unblock/remove | pass |
+| `lrd-gui` unit | 9 | key/modifier mapping, Ctrl shortcuts, permissions roundtrip/labels, error mapping, size/timestamp formatting, synthetic spec parsing, target resolution, frame slot | pass |
+| `lrd-gui` integration (`tests/gui_scenarios.rs`) | 2 | `--version`/`--help` without a display; real `--no-tray --scenario smoke` window under X11 (skipped with a message when no `DISPLAY`/`WAYLAND_DISPLAY`) | pass under Xephyr |
 | `lrdd` binary | 0 | — | — |
 
-Integration test coverage (loopback, synthetic backend):
+### Loopback integration coverage (17 tests)
 
 1. Approval session: handshake, TLS identity, frame streaming (content and
    dimensions verified), input events accepted, monitor switching and error for
@@ -34,13 +58,12 @@ Integration test coverage (loopback, synthetic backend):
 4. Password auth: correct password succeeds unattended; wrong password fails;
    after 5 failures the IP is locked out even with the correct password.
 5. Pairing: wrong code fails, correct code pairs and grants trusted
-   permissions; a reconnect as a trusted device needs no approval prompt
-   (verified with an approver that denies everything after the first call).
+   permissions; a trusted reconnect needs no approval prompt.
 6. Pre-trusted device connects with a deny-all approver; blocked device is
    denied.
-7. Clipboard round trip with Persian + English multiline text; file transfer
-   with content equality; second transfer gets `name (1).ext`; `../escape.sh`
-   offer rejected.
+7. Clipboard round trip with Persian + English multiline text; file upload with
+   content equality; second transfer gets `name (1).ext`; `../escape.sh` offer
+   rejected.
 8. Pinned identity: matching pin succeeds, wrong pin fails the handshake.
 9. Spoofed `Hello` device ID (raw protocol client) is rejected with
    `identity_mismatch`.
@@ -49,37 +72,81 @@ Integration test coverage (loopback, synthetic backend):
     loopback/UDP and reports the right name, port and codecs; own device is
     excluded.
 12. Rate limiter lockout unit check.
+13. Blocking a device in the live config ends its active session with
+    `blocked by host`.
+14. Remote share-folder listing and download (two sequential downloads).
+15. File listing requires the file-transfer permission.
+16. A malicious host sending an oversized control line is rejected with a
+    protocol error (bounded controller memory).
+17. A second file offer while one transfer stream is pending is rejected with
+    `transfer_in_progress` (unidirectional streams cannot be paired with the
+    wrong file).
 
-Manual end-to-end run (two separate processes, release and debug binaries):
-`lrd discover` found the running `lrdd`; `lrd connect --auth approval --json`
-streamed frames with stats; chat, clipboard (Persian text), pairing, trusted
-reconnect without prompt, and `lrd logs` all behaved as expected.
+### Dependency audit result
 
-Windows code: `cargo check -p lrd-platform --target x86_64-pc-windows-msvc`
-passes (type check only). A full Windows build was not run here because the
-sandbox has no Windows C toolchain for `ring`.
+`cargo audit` on the locked dependency graph reported **no vulnerabilities**.
+It reported 8 warnings for transitive dependencies that are unmaintained or
+yanked (Slint's font/tray/CLI stack pulls them in):
+
+- unmaintained: `bincode` 2.0.1, `chrono` 0.4.45, `pin-utils` 0.1.1,
+  `ttf-parser` 0.25.1, `zbus_names` 4.3.5, `zvariant` 5.15.1,
+  `zvariant_derive` 5.15.1;
+- yanked: `owned_ttf_parser` 0.25.1.
+
+They are not used by the networking, cryptography or file-transfer paths and no
+fixed upgrade is offered by their upstreams. The previously reported
+`RUSTSEC-2026-0620` (`curve25519-dalek` AVX-512 backend) was removed by
+upgrading `ed25519-dalek` to 3.0.0 and `curve25519-dalek` to 5.1.0.
+
+### GUI smoke test checks
+
+The `smoke` scenario (run by the GUI integration test) opens the real Slint
+window and verifies: diagnostics rows, connect dialog open/close, Persian RTL
+layout, light/dark theme switch and theme persistence.
+
+## Verified on CI (GitHub Actions)
+
+The workflow `.github/workflows/ci.yml` runs on `ubuntu-22.04` and
+`windows-latest`:
+
+- **linux-checks**: fmt, clippy `-D warnings`, build, `xvfb-run` tests.
+- **linux-packages**: release build, `.deb`, AppImage and RPM builds, artifact
+  `lrd-linux-x64`.
+- **windows-checks**: fmt, clippy `-D warnings`, build, tests on Windows.
+- **windows-packages**: Windows release build, portable ZIP, Inno Setup
+  installer, artifact `lrd-windows-x64`.
+- **dependency-audit**: `cargo audit`.
+
+Artifacts are **unsigned**. The Windows server runner has no interactive user
+desktop, so it compiles and tests the Windows code (including GDI/DPAPI/registry
+code and the CLI/GUI version tests) but cannot exercise real screen capture or
+`SendInput`. See the latest run on the repository's Actions page for the exact
+job results and artifact links.
 
 ## What was NOT tested (and is not claimed)
 
 | Area | Status |
 |---|---|
-| Real Windows 10/11 capture, input, clipboard, monitors | **Not tested** — no Windows machine |
-| Real Linux X11 capture and XTest input against a real X server | **Not tested** — no X server or display available |
-| Wayland (XDG portal/PipeWire) | **Not implemented** |
-| Real LAN between two physical computers (Wi-Fi/Ethernet) | **Not tested** — one sandbox only |
-| Cross-OS matrix (Windows↔Windows, Windows↔Linux, Linux↔Windows, Linux↔Linux) | **Not tested on hardware**; only the OS-independent protocol layer is covered by loopback tests |
-| X11 vs Wayland scenarios on Mint/Ubuntu | **Not tested** |
-| Audio | Not implemented |
-| Long-running soak tests, repeated reconnect, sleep/wake, monitor disconnection, network loss | **Not tested** (reconnect is not implemented) |
-| Malformed/packet-fuzz testing, replay tests | Only basic garbage-input and tamper tests |
-| Dependency vulnerability audit (`cargo audit`) | **Not run** |
-| UI tests (no UI exists) | Not applicable |
-| Installer/package install tests | **Not run** (scripts only) |
-| Load/soak memory-leak checks | **Not run** |
+| Real Windows 10/11 screen capture, input, clipboard, DPAPI, autostart, tray, GUI rendering | **Not tested on hardware** — no interactive Windows machine here. Windows build/tests run on the CI server runner only. |
+| Real Windows installer install/uninstall and portable ZIP on a clean Windows VM | **Not tested** — CI builds the artifacts; installation was not performed here. |
+| Real Linux physical desktop capture/XTest/DPAPI-equivalent desktop session | **Not tested** — X11 tests use Xephyr, capture tests use synthetic frames; no physical monitor. |
+| Real LAN between two physical computers (Wi-Fi/Ethernet) | **Not tested** — loopback only. |
+| Cross-OS hardware matrix (Windows↔Windows, Windows↔Linux, Linux↔Windows, Linux↔Linux) | **Not tested on hardware**; only the OS-independent protocol/crypto/codec core is covered by loopback tests. |
+| Linux Mint 22.3 / Ubuntu physical Wayland sessions | **Not tested** — no Wayland session or compositor portal available; Wayland capture/input is not implemented. |
+| Audio capture/playback | **Not implemented**; no audio hardware available. |
+| H.264/HEVC/AV1, hardware encode/decode | **Not implemented**; MJPEG only. |
+| Linux Secret Service/keyring | **Not implemented**; no keyring daemon/D-Bus session tested; 0600 file fallback used. |
+| Long-running soak tests, repeated reconnect cycles, sleep/wake, monitor disconnection, network loss | **Not tested**; reconnect policy has unit tests only. |
+| Dependency audit warnings (unmaintained/yanked crates) | Reported as warnings; no actionable upgrade available. |
+| Professional penetration test | **Not performed.** |
+| `.deb` system installation via `dpkg -i`/`apt` | **Not performed** (no root here); the built `.deb` was inspected and extracted, and binaries were run from the extracted tree. |
+| AppImage, RPM and Windows package execution from installed state | Not performed here; artifacts are built by CI. |
+| Load/soak memory-leak checks | **Not run** beyond short scenario runs. |
 
 ## Performance testing
 
-See `PERFORMANCE.md`. Only a loopback synthetic-backend benchmark was run.
+See `PERFORMANCE.md`. Only loopback synthetic-backend measurements and GUI
+scenario observations exist. Synthetic loopback numbers are not LAN numbers.
 
 ## Adding tests
 
@@ -87,4 +154,6 @@ See `PERFORMANCE.md`. Only a loopback synthetic-backend benchmark was run.
 - Integration tests start a host with
   `start_host(tag, configure, approver)` in `crates/lrd-core/tests/integration.rs`
   using `BackendChoice::Synthetic` and a free loopback port.
+- GUI smoke/scenario tests live in `crates/lrd-gui/tests/gui_scenarios.rs` and
+  need `DISPLAY` (use `xvfb-run -a`).
 - Never describe loopback/synthetic tests as real LAN or hardware tests.

@@ -12,10 +12,12 @@ lrd logs --limit 20  # security events
 
 **"Wayland sessions are detected but the XDG portal/PipeWire capture backend is
 not implemented"**
-LRD 0.1.0 supports X11 only. At the login screen choose "Ubuntu on Xorg" /
-"Cinnamon (X11)" (on Linux Mint: edit the session from the login screen).
-Wayland support is planned via XDG Desktop Portal + PipeWire; the application
-does not try to bypass compositor restrictions.
+LRD 0.2.0 supports X11 capture/input only. At the login screen choose "Ubuntu on
+Xorg" / "Cinnamon (X11)" (on Linux Mint: edit the session from the login
+screen). Native Wayland support needs XDG Desktop Portal ScreenCast/RemoteDesktop
+sessions with PipeWire and is not implemented in this release; the application
+does not try to bypass compositor restrictions or use XWayland as a hidden
+capture path.
 
 **"cannot open X11 display" / DISPLAY is not set**
 Run `lrdd` inside the graphical user session (not over SSH without X
@@ -39,7 +41,9 @@ synthetic input; use a real X11 session.
 
 **Clipboard does not sync from a Linux host**
 X11 clipboard integration is implemented in 0.2.0 (Linux X11) and Windows hosts support
-it; in tests the in-memory synthetic clipboard is used.
+it. It was tested in-process against Xephyr (X11 selection protocol), not on a
+physical desktop. If sync fails, check that the clipboard permission is granted and
+that both sides run the same version.
 
 ## Windows
 
@@ -57,7 +61,8 @@ Unlock on the remote machine; the session can then be ended from the
 controller.
 
 **SmartScreen / antivirus warning**
-The binaries are unsigned in 0.1.0. Build from source or verify the checksum.
+Binaries and installers are unsigned in 0.2.0. Build from source, or confirm the
+download came from this repository.
 
 ## Connection and authentication
 
@@ -85,8 +90,8 @@ unattended password sessions work. Do not use `--approve-all` except on
 isolated test networks.
 
 **"no video codec is supported by both devices"**
-Controller and host must both support MJPEG (the only codec in 0.1.0). Update
-both sides to the same version.
+Controller and host must both support MJPEG (the only implemented codec in
+0.2.0). Update both sides to the same version.
 
 **"blocked"**
 The device ID is in the host's block list. Remove with `lrd unblock <id>` on
@@ -107,6 +112,9 @@ again.
 - `checksum mismatch` / `size mismatch`: the transfer was corrupted or
   truncated; retry.
 - `resume_not_supported`: continuing an interrupted transfer is not implemented.
+- `transfer_in_progress`: another upload/download is already active for this
+  session. Wait for it to finish; transfers cannot be cancelled in 0.2.0.
+- `file too large`: the file exceeds the 16 GiB limit.
 
 ## Configuration
 
@@ -131,7 +139,7 @@ Collect `lrd diagnostics`, `lrd logs --limit 50`, and the `lrdd` terminal
 output. Do not share `identity.key` or `config.json` publicly.
 
 
-## 0.2.0 graphical application notes
+## 0.2.0 graphical application notes (see also the sections above)
 
 - **Wayland session**: hosting reports that native Wayland capture is not
   implemented. Log in to an X11/Xorg session (Cinnamon: Cinnamon (X11); Ubuntu:
@@ -143,7 +151,9 @@ output. Do not share `identity.key` or `config.json` publicly.
 - **Package**: the `.deb` installs `lrd-desktop`, `lrd` and `lrdd`; if the
   binary starts from the terminal but not the menu, verify the desktop entry
   and icons are installed (`dpkg -L lrd`).
-- **Tray**: if no tray is available (some Wayland desktops, `--no-tray`), the
-  application logs a note and keeps running; closing the window hides it.
+- **Tray**: if a tray is available, closing the window hides it to the tray; use
+  **Quit** in the tray menu to exit. If no tray is available (some Wayland
+  desktops, `--no-tray`), the application logs a note and closing the window
+  quits the application cleanly (host stopped, config saved, session closed).
 - **Blocked session**: blocking a device ends its active session within about
   one second with "blocked by host".

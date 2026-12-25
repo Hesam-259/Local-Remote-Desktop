@@ -59,7 +59,8 @@ RestartSec=3
 WantedBy=graphical-session.target
 EOF
 install -m 0644 README.md USER_GUIDE.md INSTALLATION.md TROUBLESHOOTING.md SECURITY.md \
-  "$STAGE/usr/share/doc/lrd/"
+  LICENSE LICENSE-MIT THIRD_PARTY_LICENSES.md "$STAGE/usr/share/doc/lrd/"
+install -m 0644 crates/lrd-gui/fonts/OFL.txt "$STAGE/usr/share/doc/lrd/OFL-Vazirmatn.txt"
 tar -C "$TOPDIR/stage" -czf "$TOPDIR/SOURCES/lrd-${VERSION}.tar.gz" "lrd-${VERSION}"
 
 cat > "$TOPDIR/SPECS/lrd.spec" <<EOF

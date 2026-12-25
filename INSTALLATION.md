@@ -10,8 +10,8 @@ Normal users need no terminal, Rust, or Cargo once a package is installed.
 
 ## Linux Mint 22.3 Cinnamon and Ubuntu (X11)
 
-1. Install the `.deb` (built by `packaging/linux/build-deb.sh`, see
-   [docs/PACKAGING.md](docs/PACKAGING.md)):
+1. Install the `.deb` (built by `packaging/linux/build-deb.sh` or downloaded from the
+   GitHub Actions `lrd-linux-x64` artifact; see [docs/PACKAGING.md](docs/PACKAGING.md)):
 
    ```sh
    sudo apt install ./lrd_0.2.0_amd64.deb
@@ -20,6 +20,8 @@ Normal users need no terminal, Rust, or Cargo once a package is installed.
    Or use the AppImage: `chmod +x LRD-0.2.0-x86_64.AppImage` and double-click it.
    The `.deb` needs `libx11-6`, `libxcb1`, `libxkbcommon0`, `libfontconfig1`
    (recommended: `libxkbcommon-x11-0`).
+   An unsigned RPM for Fedora-family distributions is built by
+   `packaging/linux/build-rpm.sh` and uploaded by CI as well.
 2. Launch **Local Remote Desktop** from the application menu, or run `lrd-desktop`.
 3. On first launch a new device identity is created in `~/.config/lrd` (mode 0600).
 4. When hosting, allow UDP **47820/47821** in your firewall (ufw/Gufw) for your local
@@ -31,9 +33,13 @@ Normal users need no terminal, Rust, or Cargo once a package is installed.
 
    Adjust the subnet to match your LAN.
 5. For Wayland sessions: LRD detects Wayland and reports that native Wayland capture is
-   not implemented. Log in to an **X11/Xorg** session (Cinnamon: login screen → session
-   menu → Cinnamon (X11); Ubuntu: gear icon → Ubuntu on Xorg) to use screen capture and
-   input. See [docs/PLATFORM_LIMITS.md](docs/PLATFORM_LIMITS.md).
+   not implemented. The exact blocker is that XDG Desktop Portal ScreenCast and
+   RemoteDesktop sessions with PipeWire frame acquisition are not built into this
+   release. The application does not bypass compositor restrictions or use XWayland as
+   a hidden capture path. Log in to an **X11/Xorg** session (Cinnamon: login screen →
+   session menu → Cinnamon (X11); Ubuntu: gear icon → Ubuntu on Xorg) to use screen
+   capture and input. As a controller, the GUI can still run on Wayland but incoming
+   frames depend on the host; see [docs/PLATFORM_LIMITS.md](docs/PLATFORM_LIMITS.md).
 
 ### Optional background host on Linux
 
@@ -57,8 +63,9 @@ application starts in the tray.
 
 ### Installer
 
-1. Run `LRD-Setup-0.2.0.exe` (built with Inno Setup, see
-   [docs/PACKAGING.md](docs/PACKAGING.md)); it installs per-user into
+1. Run `LRD-Setup-0.2.0.exe` (built with Inno Setup, uploaded by CI as the
+   `lrd-windows-x64` artifact; see [docs/PACKAGING.md](docs/PACKAGING.md)); it installs
+   per-user into
    `%LOCALAPPDATA%\Programs\LRD` by default (or the directory you choose).
 2. Shortcuts are added to the Start menu; optionally a desktop shortcut and a startup
    shortcut (`--start-minimized`).
@@ -66,8 +73,8 @@ application starts in the tray.
 4. On first host start, allow **UDP 47820 and 47821** for **Private networks** in the
    Windows Defender Firewall prompt. Do not enable Public network access unless you
    intend to expose the host on that network.
-5. The device identity is stored in `%APPDATA%\lrd` and its seed is protected with
-   Windows DPAPI for the current user.
+5. The device identity is stored in `%APPDATA%\LRD` and its seed is protected with
+   Windows DPAPI for the current user. Data such as logs uses `%LOCALAPPDATA%\LRD`.
 
 ### Portable ZIP
 
@@ -105,11 +112,21 @@ Windows may warn that the executable is unsigned.
 - Linux (AppImage): delete the AppImage; remove `~/.config/lrd` and
   `~/.config/autostart/lrd-desktop.desktop` if desired.
 - Windows: **Settings → Apps → Local Remote Desktop → Uninstall** or the Start-menu
-  uninstaller. `%APPDATA%\lrd` (identity and trust) is preserved by default; delete it
+  uninstaller. `%APPDATA%\LRD` (identity and trust) is preserved by default; delete it
   manually for a clean reset.
 
-## Verify the installed package
+## Verify the package
 
-The `.deb` built in this repository was installed and launched under X11/Xvfb in the
-development environment (see [TESTING.md](TESTING.md)); real-desktop verification on
-Windows, Linux Mint and Ubuntu hardware remains a manual step.
+The `.deb` built in this repository was inspected with `dpkg-deb`, extracted, and
+`lrd-desktop --version` and `--scenario smoke` were run from the extracted tree under
+Xephyr (a virtual X11 display). It was **not** installed system-wide with `dpkg -i` or
+`apt` because the development environment has no root access. The AppImage, RPM,
+portable ZIP and Inno Setup installer are built by the CI jobs as artifacts and were
+not executed from a clean installed state here. Real-desktop verification on Windows,
+Linux Mint and Ubuntu hardware remains a manual step; see [TESTING.md](TESTING.md).
+
+## Licenses in packages
+
+Linux packages install the GPL-3.0 text (`/usr/share/doc/lrd/LICENSE`), the MIT text
+for the core crates (`/usr/share/doc/lrd/LICENSE-MIT`), `THIRD_PARTY_LICENSES.md`, and
+the Vazirmatn OFL notice. Windows packages include the same files in their docs folder.
