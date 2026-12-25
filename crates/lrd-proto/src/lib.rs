@@ -805,19 +805,35 @@ pub fn format_addr(ip: &str, port: u16) -> String {
 /// defaults to [`DEFAULT_PORT`].
 pub fn parse_addr(s: &str) -> Option<(String, u16)> {
     let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
     if let Some(rest) = s.strip_prefix('[') {
         let (host, tail) = rest.split_once(']')?;
-        let port = tail
-            .strip_prefix(':')
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(DEFAULT_PORT);
+        if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return None;
+        }
+        let port = match tail.strip_prefix(':') {
+            Some(p) if !p.is_empty() => p.parse().ok()?,
+            Some(_) => return None,
+            None if tail.is_empty() => DEFAULT_PORT,
+            None => return None,
+        };
         return Some((host.to_string(), port));
     }
     match s.rsplit_once(':') {
-        Some((host, port)) if !host.contains(':') && !port.is_empty() => {
+        Some((host, port)) if !host.contains(':') => {
+            if host.is_empty() || port.is_empty() {
+                return None;
+            }
             Some((host.to_string(), port.parse().ok()?))
         }
-        _ => Some((s.to_string(), DEFAULT_PORT)),
+        _ => {
+            if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return None;
+            }
+            Some((s.to_string(), DEFAULT_PORT))
+        }
     }
 }
 
@@ -1056,5 +1072,16 @@ mod tests {
         assert_eq!(parse_addr("::1").unwrap(), ("::1".into(), DEFAULT_PORT));
         assert_eq!(format_addr("::1", 5), "[::1]:5");
         assert_eq!(format_addr("1.2.3.4", 5), "1.2.3.4:5");
+        // Empty and whitespace-containing hosts must be rejected before any
+        // DNS lookup: on Windows an empty host resolves to a local address.
+        assert!(parse_addr("").is_none());
+        assert!(parse_addr("   ").is_none());
+        assert!(parse_addr("not a host name !!!").is_none());
+        assert!(parse_addr("[]:5").is_none());
+        assert!(parse_addr("[::1").is_none());
+        assert!(parse_addr("host:").is_none());
+        assert!(parse_addr(":9000").is_none());
+        assert_eq!(parse_addr("[::1]").unwrap(), ("::1".into(), DEFAULT_PORT));
+        assert_eq!(parse_addr("  host:9000  ").unwrap(), ("host".into(), 9000));
     }
 }
